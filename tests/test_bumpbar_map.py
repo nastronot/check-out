@@ -100,3 +100,69 @@ def test_switch_toward_rj11_sends_k_to_t_for_the_same_keys():
     # rotated mount: q, l, p sit at ROTATE PAGES, TOGGLE SCREENS, RECALL
     assert (bm.button_for(16), bm.button_for(38), bm.button_for(25)) == (
         "rotate", "toggle", "recall")
+
+
+# --- per pad + lights (v1.12.0) ----------------------------------------------
+from checkout import bumpbar_pads  # noqa: E402
+
+AURORA = bumpbar_pads.get("aurora")
+M4220 = bumpbar_pads.get("m4220")
+LIGHTS = {"effect": 1, "brightness": 255, "hue": 0, "sat": 0, "speed": 127}
+
+
+def test_aurora_map_rejects_shift_layer():
+    with pytest.raises(bm.MapError, match="unknown layer"):
+        bm.validate_map({"shift": {}}, AURORA)
+
+
+def test_aurora_map_rejects_m4220_button():
+    with pytest.raises(bm.MapError, match="unknown button"):
+        bm.validate_map({"tap": {"next": "none"}}, AURORA)
+
+
+def test_lights_roundtrip(tmp_path):
+    p = str(tmp_path / "m.json")
+    bm.save_map(p, {"tap": {}, "lights": LIGHTS}, AURORA)
+    assert bm.load_map(p, AURORA)["lights"] == LIGHTS
+
+
+def test_lights_rejected_on_m4220():
+    with pytest.raises(bm.MapError, match="has no lights"):
+        bm.validate_map({"lights": LIGHTS}, M4220)
+
+
+@pytest.mark.parametrize("patch", [
+    {"brightness": 256}, {"hue": -1}, {"speed": "fast"}, {"effect": True},
+    {"effect": 2}, {"extra": 1},
+])
+def test_lights_out_of_range(patch):
+    with pytest.raises(bm.MapError):
+        bm.validate_lights({**LIGHTS, **patch}, AURORA)
+
+
+def test_lights_missing_key():
+    partial = {k: v for k, v in LIGHTS.items() if k != "sat"}
+    with pytest.raises(bm.MapError):
+        bm.validate_lights(partial, AURORA)
+
+
+def test_missing_lights_means_untouched(tmp_path):
+    p = tmp_path / "m.json"
+    p.write_text(json.dumps({"tap": {"k1": "none"}}))
+    assert "lights" not in bm.load_map(str(p), AURORA)
+
+
+def test_save_lights_keeps_map(tmp_path):
+    p = str(tmp_path / "m.json")
+    bm.save_map(p, {"tap": {"k1": "none"}}, AURORA)
+    bm.save_lights(p, LIGHTS, AURORA)
+    stored = bm.load_map(p, AURORA)
+    assert stored["tap"]["k1"] == "none" and stored["lights"] == LIGHTS
+
+
+def test_save_map_without_lights_keeps_stored_lights(tmp_path):
+    p = str(tmp_path / "m.json")
+    bm.save_lights(p, LIGHTS, AURORA)
+    bm.save_map(p, {"tap": {"k2": "none"}}, AURORA)
+    stored = bm.load_map(p, AURORA)
+    assert stored["tap"]["k2"] == "none" and stored["lights"] == LIGHTS
