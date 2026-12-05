@@ -390,3 +390,115 @@ def test_unknown_pad_idles_with_error(tmp_path, monkeypatch):
     st = json.loads((tmp_path / "s.json").read_text())
     assert st["error"] == "unknown pad 'x'" and st["connected"] is False
     assert sleeps == [bb.RETRY_S, bb.RETRY_S]
+
+
+# --- lights (v1.12.0) --------------------------------------------------------
+from checkout.via import ViaError  # noqa: E402
+
+FACTORY = {"effect": 1, "brightness": 255, "hue": 0, "sat": 0, "speed": 127}
+
+
+class FakeVia:
+    def __init__(self, values=None, fail_set=False):
+        self.values = dict(values or FACTORY)
+        self.sets, self.saves, self.fail_set = [], 0, fail_set
+        self.transport = self
+        self.closed = False
+
+    def get_lights(self):
+        return dict(self.values)
+
+    def set_lights(self, changes):
+        if self.fail_set:
+            raise ViaError("no reply from the pad")
+        self.sets.append(dict(changes))
+        self.values.update(changes)
+
+    def save_lights(self):
+        self.saves += 1
+
+    def close(self):
+        self.closed = True
+
+
+def _sync(tmp_path, pad=AURORA, via=None, connect=None):
+    status = bb.StatusWriter(str(tmp_path / "s.json"))
+    calls = []
+
+    def _connect(path):
+        calls.append(path)
+        return via
+    return bb.LightsSync(pad, status, connect=connect or _connect), status, calls
+
+
+def _st(tmp_path):
+    return json.loads((tmp_path / "s.json").read_text())
+
+
+def test_lights_sync_noop_without_lights_pad(tmp_path):
+    sync, _, calls = _sync(tmp_path, pad=bumpbar_pads.get("m4220"), via=FakeVia())
+    sync.on_connect("/dev/kbd", {**FACTORY, "brightness": 0})
+    sync.apply({**FACTORY, "brightness": 0})
+    assert calls == []
+
+
+def test_on_connect_applies_and_saves_when_different(tmp_path):
+    via = FakeVia()
+    sync, _, _ = _sync(tmp_path, via=via)
+    sync.on_connect("/dev/kbd", {**FACTORY, "brightness": 0})
+    assert via.sets == [{"brightness": 0}] and via.saves == 1
+    assert _st(tmp_path)["lights"]["brightness"] == 0
+
+
+def test_on_connect_equal_values_no_save(tmp_path):
+    via = FakeVia()
+    sync, _, _ = _sync(tmp_path, via=via)
+    sync.on_connect("/dev/kbd", dict(FACTORY))
+    assert via.sets == [] and via.saves == 0
+
+
+def test_missing_desired_touches_nothing(tmp_path):
+    via = FakeVia()
+    sync, _, _ = _sync(tmp_path, via=via)
+    sync.on_connect("/dev/kbd", None)
+    sync.apply(None)
+    assert via.sets == [] and via.saves == 0
+    assert _st(tmp_path)["lights"] == FACTORY
+
+
+def test_lights_sync_applies_latest_only_once(tmp_path):
+    via = FakeVia()
+    sync, _, _ = _sync(tmp_path, via=via)
+    sync.on_connect("/dev/kbd", None)
+    want = {**FACTORY, "hue": 40, "sat": 255}
+    for _ in range(3):
+        sync.apply(want)
+    assert via.sets == [{"hue": 40, "sat": 255}] and via.saves == 1
+
+
+def test_lights_sync_survives_transport_error(tmp_path):
+    bad = FakeVia(fail_set=True)
+    sync, _, calls = _sync(tmp_path, via=bad)
+    sync.on_connect("/dev/kbd", {**FACTORY, "brightness": 0})       # must not raise
+    assert "no reply" in _st(tmp_path)["lights_error"]
+    assert bad.closed
+    good = FakeVia()
+    sync.connect = lambda path: good
+    sync.on_disconnect()
+    sync.on_connect("/dev/kbd", {**FACTORY, "brightness": 0})
+    assert good.sets == [{"brightness": 0}]
+    assert _st(tmp_path)["lights_error"] is None
+
+
+def test_lights_sync_reports_open_error(tmp_path):
+    def denied(path):
+        raise PermissionError(13, "Permission denied", "/dev/hidraw16")
+    sync, status, _ = _sync(tmp_path, connect=denied)
+    nkro = FakeDevice("/dev/event257", [[FakeEvent(F13, 1)]])
+    runner = FakeRunner()
+    svc = bb.Service(runner, bb.MapWatcher(str(tmp_path / "m.json"), AURORA), status,
+                     opener=lambda: [nkro], sleep=lambda s: None, pad=AURORA, lights=sync)
+    ticks = iter([False, False, True])
+    svc.run(stop=lambda: next(ticks))
+    assert "/dev/hidraw16" in _st(tmp_path)["lights_error"]
+    assert runner.done == ["mode_prev"]

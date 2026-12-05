@@ -33,6 +33,7 @@ from checkout.bumpbar_map import MapError, button_for, default_map, load_map
 from checkout.bumpbar_pads import Pad, PadError
 from checkout.state import atomic_write_json
 from checkout.usbsys import input_usb_device as _usb_device
+from checkout.via import HidrawTransport, Via, ViaError, find_hidraw
 
 RETRY_S = 2.0
 HEARTBEAT_S = 2.0
@@ -133,7 +134,8 @@ class StatusWriter:
         self.path = path
         self.clock = clock
         self.fields = {"alive": True, "connected": False, "device": None,
-                       "layer": "tap", "last_press": None, "error": None}
+                       "layer": "tap", "last_press": None, "error": None,
+                       "lights": None, "lights_error": None}
         self._written: float | None = None
 
     def _write(self) -> None:
@@ -153,6 +155,70 @@ class StatusWriter:
     def close(self) -> None:
         self.fields.update(alive=False, connected=False)
         self._write()
+
+
+def _connect_via(kbd_path: str) -> Via:
+    path = find_hidraw(kbd_path)
+    if path is None:
+        raise ViaError(f"no VIA node found for {kbd_path}")
+    return Via(HidrawTransport(path))
+
+
+class LightsSync:
+    """Keeps a pad's backlight equal to the ``lights`` in its map file.
+
+    On connect it reads what the pad has; from then on any difference from
+    the file is sent (only the changed values) and saved to the pad's EEPROM,
+    so the pad keeps the look with check-out stopped. No ``lights`` in the
+    file = leave the pad alone. Any failure lands in ``lights_error`` and never
+    stops the keys; the next connect tries again."""
+
+    def __init__(self, pad: Pad, status: StatusWriter, connect=None) -> None:
+        self.pad = pad
+        self.status = status
+        self.connect = connect or _connect_via
+        self.via: Via | None = None
+        self.on_pad: dict | None = None   # what the pad holds, as last read or set
+
+    def on_connect(self, kbd_path: str, desired: dict | None) -> None:
+        if not self.pad.has_lights:
+            return
+        try:
+            self.via = self.connect(kbd_path)
+            self.on_pad = self.via.get_lights()
+        except OSError as exc:
+            self._fail(exc)
+            return
+        self.status.update(lights=dict(self.on_pad), lights_error=None)
+        self.apply(desired)
+
+    def apply(self, desired: dict | None) -> None:
+        if self.via is None or self.on_pad is None or not desired:
+            return
+        changes = {k: v for k, v in desired.items() if self.on_pad.get(k) != v}
+        if not changes:
+            return
+        try:
+            self.via.set_lights(changes)
+            self.via.save_lights()
+        except OSError as exc:
+            self._fail(exc)
+            return
+        self.on_pad = {**self.on_pad, **changes}
+        _log(f"lights → {changes}")
+        self.status.update(lights=dict(self.on_pad), lights_error=None)
+
+    def _fail(self, exc: OSError) -> None:
+        _log(f"lights: {exc}")
+        self.on_disconnect()
+        self.status.update(lights_error=f"lights: {exc}")
+
+    def on_disconnect(self) -> None:
+        if self.via is not None:
+            self.via.transport.close()
+        self.via = None
+        self.on_pad = None
+        self.status.update(lights=None)
 
 
 def _input_name(sysfs: str, event: str) -> str:
@@ -218,7 +284,8 @@ def _close_all(devices, ungrab: bool = False) -> None:
 
 class Service:
     def __init__(self, runner, watcher: MapWatcher, status: StatusWriter,
-                 opener=None, sleep=time.sleep, pad: Pad | None = None) -> None:
+                 opener=None, sleep=time.sleep, pad: Pad | None = None,
+                 lights: LightsSync | None = None) -> None:
         self.pad = pad or bumpbar_pads.active()
         self.runner = runner
         self.watcher = watcher
@@ -227,6 +294,7 @@ class Service:
         self.sleep = sleep
         self.keypad = Keypad(self.pad)
         self.status.update(pad=self.pad.id)
+        self.lights = lights or LightsSync(self.pad, status)
 
     def handle(self, code: int, value: int) -> None:
         if value == 1 and button_for(code) is None:
@@ -274,6 +342,7 @@ class Service:
                 self.keypad = Keypad(self.pad)
                 self.status.update(connected=True, device=devices[0].path,
                                    layer="tap", error=None)
+                self.lights.on_connect(devices[0].path, self.watcher.current().get("lights"))
             # Only select()/read() failing means the bar went away. Events are
             # collected first and handled outside the try, so an action failing
             # can never be mistaken for an unplug.
@@ -291,12 +360,16 @@ class Service:
                 _log("bar disconnected")
                 _close_all(devices)
                 devices = None
+                self.lights.on_disconnect()
                 self.status.update(connected=False, device=None, layer="tap")
             for code, value in keys:
                 self.handle(code, value)
+            if devices is not None:
+                self.lights.apply(self.watcher.current().get("lights"))
             self.status.update(layer=self.keypad.layer)  # an armed shift expiring
             self.status.tick()
         _close_all(devices or [], ungrab=True)
+        self.lights.on_disconnect()
 
 
 def capture(kbd_path: str, pad: Pad) -> int:
