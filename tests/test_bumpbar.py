@@ -317,3 +317,76 @@ def test_unplug_clears_the_device_and_an_absent_bar_clears_old_errors(tmp_path):
     svc.run(stop=lambda: next(ticks))
     st = json.loads((tmp_path / "s.json").read_text())
     assert st["connected"] is False and st["device"] is None and st["error"] is None
+
+
+# --- per pad (v1.12.0) -------------------------------------------------------
+from checkout import bumpbar_pads, config  # noqa: E402
+
+AURORA = bumpbar_pads.get("aurora")
+F13 = 183
+
+
+def _aurora_sysfs(tmp_path):
+    """The Aurora's 5 input nodes on one USB device, each with its input name."""
+    sysfs, devdir = tmp_path / "sys" / "class" / "input", tmp_path / "dev" / "input"
+    sysfs.mkdir(parents=True)
+    (devdir / "by-id").mkdir(parents=True)
+    usb = tmp_path / "sys" / "devices" / "usb5" / "5-2" / "5-2.3"
+    nodes = (("event29", "1.0", "001B", "input1153", "momokai Aurora"),
+             ("event30", "1.2", "001D", "input1154", "momokai Aurora Mouse"),
+             ("event31", "1.2", "001D", "input1155", "momokai Aurora System Control"),
+             ("event256", "1.2", "001D", "input1156", "momokai Aurora Consumer Control"),
+             ("event257", "1.2", "001D", "input1157", "momokai Aurora Keyboard"))
+    for ev, intf, hid, inp, name in nodes:
+        parent = usb / f"5-2.3:{intf}" / f"0003:69F9:0009.{hid}" / "input" / inp
+        parent.mkdir(parents=True)
+        (parent / "name").write_text(name + "\n")
+        (sysfs / ev).mkdir()
+        (sysfs / ev / "device").symlink_to(parent)
+        (devdir / ev).write_text("")
+    kbd = devdir / "by-id" / "usb-momokai_Aurora-event-kbd"
+    kbd.symlink_to(devdir / "event29")
+    return str(kbd), str(sysfs), str(devdir)
+
+
+def test_device_nodes_skips_consumer_control(tmp_path):
+    kbd, sysfs, devdir = _aurora_sysfs(tmp_path)
+    nodes = bb.device_nodes(kbd, sysfs=sysfs, devdir=devdir, skip=("Consumer Control",))
+    assert nodes[0] == kbd
+    assert [os.path.basename(n) for n in nodes[1:]] == ["event30", "event31", "event257"]
+    assert len(bb.device_nodes(kbd, sysfs=sysfs, devdir=devdir)) == 5
+
+
+def test_keys_read_from_every_node(tmp_path):
+    boot = FakeDevice("/dev/kbd", [])
+    nkro = FakeDevice("/dev/event257", [[FakeEvent(F13, 1), FakeEvent(F13, 0)]])
+    runner = FakeRunner()
+    status = bb.StatusWriter(str(tmp_path / "s.json"))
+    svc = bb.Service(runner, bb.MapWatcher(str(tmp_path / "m.json"), AURORA), status,
+                     opener=lambda: [boot, nkro], sleep=lambda s: None, pad=AURORA)
+    ticks = iter([False, False, True])
+    svc.run(stop=lambda: next(ticks))
+    assert runner.done == ["mode_prev"]
+    assert json.loads((tmp_path / "s.json").read_text())["pad"] == "aurora"
+
+
+def test_shiftless_keypad():
+    k, m = bb.Keypad(AURORA), bm.default_map(AURORA)
+    assert k.feed(F13, 1, m) == ("k1", "tap", "mode_prev")
+    assert k.layer == "tap"
+    assert k.feed(F13, 2, m) is None                      # mode_prev does not repeat
+    m["tap"]["k1"] = "volume_up"
+    assert k.feed(F13, 2, m) == ("k1", "tap", "volume_up")
+    assert k.layer == "tap"
+
+
+def test_unknown_pad_idles_with_error(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "BUMPBAR_PAD", "x")
+    monkeypatch.setattr(config, "BUMPBAR_STATUS_PATH", str(tmp_path / "s.json"))
+    sleeps = []
+    ticks = iter([False, False, True])
+    assert bb.idle_unknown_pad("unknown pad 'x'", stop=lambda: next(ticks),
+                               sleep=sleeps.append) == 0
+    st = json.loads((tmp_path / "s.json").read_text())
+    assert st["error"] == "unknown pad 'x'" and st["connected"] is False
+    assert sleeps == [bb.RETRY_S, bb.RETRY_S]

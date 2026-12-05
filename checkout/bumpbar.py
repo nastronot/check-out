@@ -1,4 +1,9 @@
-"""check-out bump bar service: the TG3 M4220's ten keys drive check-out + desktop.
+"""check-out bump bar service: a keypad's keys drive check-out + desktop.
+
+The pad is per machine (``CHECKOUT_BUMPBAR``, ``bumpbar_pads``): dad's TG3 M4220
+(ten keys, the grey one a one-shot shift) or work's momokai Aurora (six keys
+sending F13-F18, no shift, VIA-controlled lights; its volume knob is left to
+the desktop).
 
     python -m checkout.bumpbar            # run (grabs the bar; keys stop typing)
     python -m checkout.bumpbar --capture  # bench: print key codes, run nothing
@@ -24,7 +29,8 @@ from datetime import datetime, timezone
 
 from checkout import bumpbar_pads, config
 from checkout.bumpbar_actions import BY_ID, ActionError, ApiClient, Runner
-from checkout.bumpbar_map import SHIFT, MapError, button_for, default_map, load_map
+from checkout.bumpbar_map import MapError, button_for, default_map, load_map
+from checkout.bumpbar_pads import Pad, PadError
 from checkout.state import atomic_write_json
 from checkout.usbsys import input_usb_device as _usb_device
 
@@ -61,7 +67,8 @@ class Keypad:
     ``repeat`` action (volume, brightness) re-arms the window, so steps chain.
     """
 
-    def __init__(self, clock=time.monotonic) -> None:
+    def __init__(self, pad: Pad | None = None, clock=time.monotonic) -> None:
+        self.pad = pad or bumpbar_pads.active()
         self.clock = clock
         self._armed_until: float | None = None
 
@@ -73,10 +80,10 @@ class Keypad:
         return "tap"
 
     def feed(self, code: int, value: int, keymap: dict):
-        button = button_for(code)
+        button = button_for(code, self.pad)
         if button is None or value == 0:
             return None
-        if button == SHIFT:
+        if self.pad.shift is not None and button == self.pad.shift:
             if value == 1:
                 self._armed_until = (None if self.layer == "shift"
                                      else self.clock() + SHIFT_WINDOW_S)
@@ -96,10 +103,11 @@ class Keypad:
 class MapWatcher:
     """Re-reads the map only when its mtime changes; keeps the last good map."""
 
-    def __init__(self, path: str) -> None:
+    def __init__(self, path: str, pad: Pad | None = None) -> None:
         self.path = path
+        self.pad = pad or bumpbar_pads.active()
         self._mtime: float | None = None
-        self._map = default_map()
+        self._map = default_map(self.pad)
         self.error: str | None = None
 
     def current(self) -> dict:
@@ -110,7 +118,7 @@ class MapWatcher:
         if mtime != self._mtime:
             self._mtime = mtime
             try:
-                self._map = load_map(self.path)
+                self._map = load_map(self.path, self.pad)
                 self.error = None
             except MapError as exc:
                 self.error = str(exc)
@@ -147,12 +155,21 @@ class StatusWriter:
         self._write()
 
 
+def _input_name(sysfs: str, event: str) -> str:
+    try:
+        with open(os.path.join(sysfs, event, "device", "name"), encoding="utf-8") as fh:
+            return fh.read().strip()
+    except OSError:
+        return ""
+
+
 def device_nodes(kbd_path: str, sysfs: str = "/sys/class/input",
-                 devdir: str = "/dev/input") -> list[str]:
+                 devdir: str = "/dev/input", skip: tuple[str, ...] = ()) -> list[str]:
     """The keyboard node plus every other input node of the same USB device
     ("System Control", "Consumer Control"), so none of its codes reach the
     desktop. Walks sysfs: udev makes only one by-id link per USB interface, so
-    by-id alone misses one. Keyboard first."""
+    by-id alone misses one. Keyboard first. A node whose input name ends in a
+    ``skip`` suffix is left out (the Aurora's "Consumer Control": its knob)."""
     kbd_event = os.path.basename(os.path.realpath(kbd_path))
     usb = _usb_device(sysfs, kbd_event)
     if usb is None:
@@ -161,12 +178,13 @@ def device_nodes(kbd_path: str, sysfs: str = "/sys/class/input",
         events = [e for e in os.listdir(sysfs) if e.startswith("event") and e != kbd_event]
     except OSError:
         return [kbd_path]
-    siblings = sorted((e for e in events if _usb_device(sysfs, e) == usb),
+    siblings = sorted((e for e in events if _usb_device(sysfs, e) == usb
+                       and not _input_name(sysfs, e).endswith(skip)),
                       key=lambda e: int(e[5:]) if e[5:].isdigit() else 0)
     return [kbd_path, *(os.path.join(devdir, e) for e in siblings)]
 
 
-def open_devices(kbd_path: str):
+def open_devices(kbd_path: str, skip: tuple[str, ...] = ()):
     """Open + grab every node of the bar; None when the bar is absent."""
     if not os.path.exists(kbd_path):
         return None
@@ -174,7 +192,7 @@ def open_devices(kbd_path: str):
 
     devices = []
     try:
-        for path in device_nodes(kbd_path):
+        for path in device_nodes(kbd_path, skip=skip):
             dev = evdev.InputDevice(path)
             devices.append(dev)
             dev.grab()
@@ -200,17 +218,19 @@ def _close_all(devices, ungrab: bool = False) -> None:
 
 class Service:
     def __init__(self, runner, watcher: MapWatcher, status: StatusWriter,
-                 opener=None, sleep=time.sleep) -> None:
+                 opener=None, sleep=time.sleep, pad: Pad | None = None) -> None:
+        self.pad = pad or bumpbar_pads.active()
         self.runner = runner
         self.watcher = watcher
         self.status = status
-        self.opener = opener or (lambda: open_devices(device_path()))
+        self.opener = opener or (lambda: open_devices(device_path(), self.pad.skip_nodes))
         self.sleep = sleep
-        self.keypad = Keypad()
+        self.keypad = Keypad(self.pad)
+        self.status.update(pad=self.pad.id)
 
     def handle(self, code: int, value: int) -> None:
         if value == 1 and button_for(code) is None:
-            _log(f"unmapped key code {code} (not in bumpbar_map.KEYCODES)")
+            _log(f"unmapped key code {code} (not a {self.pad.name} key)")
         hit = self.keypad.feed(code, value, self.watcher.current())
         self.status.update(layer=self.keypad.layer)
         if hit is None:
@@ -251,7 +271,7 @@ class Service:
                     self.sleep(RETRY_S)
                     continue
                 _log(f"grabbed {len(devices)} node(s) at {devices[0].path}")
-                self.keypad = Keypad()
+                self.keypad = Keypad(self.pad)
                 self.status.update(connected=True, device=devices[0].path,
                                    layer="tap", error=None)
             # Only select()/read() failing means the bar went away. Events are
@@ -262,9 +282,10 @@ class Service:
                 ready, _, _ = select.select(devices, [], [], POLL_S)
                 for dev in ready:
                     for ev in dev.read():
-                        # Keys come from the keyboard node only; the other nodes
-                        # are grabbed just so their codes go nowhere.
-                        if dev is devices[0] and ev.type == EV_KEY:
+                        # Keys from EVERY grabbed node: a QMK pad with NKRO sends
+                        # them on its second "Keyboard" node, not the boot one.
+                        # Codes no pad key uses are logged and ignored.
+                        if ev.type == EV_KEY:
                             keys.append((ev.code, ev.value))
             except OSError:
                 _log("bar disconnected")
@@ -278,8 +299,9 @@ class Service:
         _close_all(devices or [], ungrab=True)
 
 
-def capture(kbd_path: str) -> int:
-    """Bench mode: grab and print every key event, run nothing. Ctrl-C to stop."""
+def capture(kbd_path: str, pad: Pad) -> int:
+    """Bench mode: grab EVERY node (the knob's too) and print every key event,
+    run nothing. Ctrl-C to stop."""
     import evdev
 
     devices = open_devices(kbd_path)
@@ -295,11 +317,26 @@ def capture(kbd_path: str) -> int:
                     if ev.type == EV_KEY:
                         name = evdev.ecodes.KEY.get(ev.code, ev.code)
                         print(f"{os.path.basename(dev.path)}  code={ev.code} {name} "
-                              f"value={ev.value} → {button_for(ev.code)}", flush=True)
+                              f"value={ev.value} → {button_for(ev.code, pad)}", flush=True)
     except KeyboardInterrupt:
         return 0
     finally:
         _close_all(devices, ungrab=True)
+
+
+def idle_unknown_pad(error: str, stop, sleep=time.sleep) -> int:
+    """CHECKOUT_BUMPBAR names no known pad: say so in the status file and wait
+    for SIGTERM. Exiting instead would make systemd restart it every 2 s."""
+    _log(f"{error}: idle (set CHECKOUT_BUMPBAR to one of {', '.join(bumpbar_pads.PADS)})")
+    status = StatusWriter(config.BUMPBAR_STATUS_PATH)
+    status.update(error=error, connected=False)
+    try:
+        while not stop():
+            status.tick()
+            sleep(RETRY_S)
+    finally:
+        status.close()
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -307,8 +344,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--capture", action="store_true",
                         help="print key codes instead of running actions")
     args = parser.parse_args(argv)
-    if args.capture:
-        return capture(device_path())
 
     stopping = False
 
@@ -318,8 +353,15 @@ def main(argv: list[str] | None = None) -> int:
 
     signal.signal(signal.SIGTERM, _stop)
     signal.signal(signal.SIGINT, _stop)
+    try:
+        pad = bumpbar_pads.active()
+    except PadError as exc:
+        return idle_unknown_pad(str(exc), stop=lambda: stopping)
+    if args.capture:
+        return capture(device_path(), pad)
     status = StatusWriter(config.BUMPBAR_STATUS_PATH)
-    service = Service(Runner(ApiClient(config.API_URL)), MapWatcher(config.BUMPBAR_PATH), status)
+    service = Service(Runner(ApiClient(config.API_URL)), MapWatcher(config.BUMPBAR_PATH, pad),
+                      status, pad=pad)
     _log(f"watching {device_path()}")
     try:
         service.run(stop=lambda: stopping)
