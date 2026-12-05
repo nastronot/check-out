@@ -31,7 +31,7 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from checkout import bumpbar_map
+from checkout import bumpbar_map, bumpbar_pads
 from checkout.bumpbar_actions import catalogue as bumpbar_catalogue
 from checkout.state import (
     load_state,
@@ -227,39 +227,68 @@ def _read_json(path: str):
     return data if isinstance(data, dict) else None
 
 
+def _active_pad():
+    """(pad, error): the machine's pad, or None and why (an unknown CHECKOUT_BUMPBAR)."""
+    try:
+        return bumpbar_pads.active(), None
+    except bumpbar_pads.PadError as exc:
+        return None, str(exc)
+
+
 @app.get("/api/bumpbar")
 def get_bumpbar() -> dict:
-    """Map + catalogue + the service's status. ``installed`` is False when the
-    service has never run here (a machine with no bar): the UI hides its link."""
+    """The active pad, its map + lights, the action catalogue and the service's
+    status. ``installed`` is False when the service has never run here (a
+    machine with no pad): the UI hides its link."""
     from checkout import config as _config
 
     status = _read_json(_config.BUMPBAR_STATUS_PATH)
+    pad, pad_error = _active_pad()
     map_error = None
-    try:
-        current = bumpbar_map.load_map(_config.BUMPBAR_PATH)
-    except bumpbar_map.MapError as exc:
-        current, map_error = bumpbar_map.default_map(), str(exc)
+    current: dict = {}
+    if pad is not None:
+        try:
+            current = bumpbar_map.load_map(_config.BUMPBAR_PATH, pad)
+        except bumpbar_map.MapError as exc:
+            current, map_error = bumpbar_map.default_map(pad), str(exc)
+    lights = current.pop(bumpbar_map.LIGHTS, None)
     return {
         "installed": status is not None,
         "alive": _daemon_alive(status or {}),
         "status": status,
+        "pad": bumpbar_pads.info(pad) if pad else None,
+        "pad_error": pad_error,
         "map": current,
+        "lights": lights,
         "map_error": map_error,
-        "defaults": bumpbar_map.default_map(),
+        "defaults": bumpbar_map.default_map(pad) if pad else {},
         "actions": bumpbar_catalogue(),
-        "buttons": bumpbar_map.button_info(),
-        "shift": bumpbar_map.SHIFT,
-        "layers": list(bumpbar_map.LAYERS),
+        "buttons": bumpbar_map.button_info(pad) if pad else [],
+        "shift": pad.shift if pad else None,
+        "layers": list(pad.layers) if pad else [],
     }
+
+
+def _pad_or_400():
+    pad, error = _active_pad()
+    if pad is None:
+        raise HTTPException(status_code=400, detail=error)
+    return pad
+
+
+def _without_lights(stored: dict) -> dict:
+    return {k: v for k, v in stored.items() if k != bumpbar_map.LIGHTS}
 
 
 @app.put("/api/bumpbar/map")
 def put_bumpbar_map(body: dict) -> dict:
-    """Validate + store the key map; the service picks it up on the next press."""
+    """Validate + store the key map (stored lights are kept); the service picks
+    it up on the next press."""
     from checkout import config as _config
 
+    pad = _pad_or_400()
     try:
-        return bumpbar_map.save_map(_config.BUMPBAR_PATH, body or {})
+        return _without_lights(bumpbar_map.save_map(_config.BUMPBAR_PATH, body or {}, pad))
     except bumpbar_map.MapError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
 
@@ -268,7 +297,22 @@ def put_bumpbar_map(body: dict) -> dict:
 def reset_bumpbar_map() -> dict:
     from checkout import config as _config
 
-    return bumpbar_map.save_map(_config.BUMPBAR_PATH, bumpbar_map.default_map())
+    pad = _pad_or_400()
+    return _without_lights(
+        bumpbar_map.save_map(_config.BUMPBAR_PATH, bumpbar_map.default_map(pad), pad))
+
+
+@app.put("/api/bumpbar/lights")
+def put_bumpbar_lights(body: dict) -> dict:
+    """Store the pad's backlight (the key map is kept); the service sends it to
+    the pad within a loop tick. Returns the stored lights."""
+    from checkout import config as _config
+
+    pad = _pad_or_400()
+    try:
+        return bumpbar_map.save_lights(_config.BUMPBAR_PATH, body, pad)[bumpbar_map.LIGHTS]
+    except bumpbar_map.MapError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
 
 
 # --- static UI (mounted last so /api/* wins) -------------------------------

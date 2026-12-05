@@ -73,3 +73,67 @@ def test_put_map_rejects(client, body):
 def test_reset(client):
     client.put("/api/bumpbar/map", json={"tap": {"next": "lock"}})
     assert client.post("/api/bumpbar/map/reset").json() == bm.default_map()
+
+
+# --- per pad + lights (v1.12.0) ----------------------------------------------
+LIGHTS = {"effect": 1, "brightness": 255, "hue": 0, "sat": 0, "speed": 127}
+
+
+@pytest.fixture
+def aurora(paths, monkeypatch):
+    monkeypatch.setattr(config, "BUMPBAR_PAD", "aurora")
+    return TestClient(app)
+
+
+def test_get_bumpbar_aurora_pad(aurora):
+    data = aurora.get("/api/bumpbar").json()
+    pad = data["pad"]
+    assert pad["id"] == "aurora" and len(pad["buttons"]) == 6
+    assert pad["shift"] is None and pad["layers"] == ["tap"] and pad["has_lights"]
+    assert pad["cols"] == 3 and pad["knob"]
+    assert {"id": 0, "label": "off", "uses_speed": False} in pad["effects"]
+    assert data["lights"] is None and data["pad_error"] is None
+    assert data["shift"] is None and data["layers"] == ["tap"]
+    assert [b["id"] for b in data["buttons"]] == ["k1", "k2", "k3", "k4", "k5", "k6"]
+
+
+def test_put_lights_then_map_keeps_both(aurora):
+    assert aurora.put("/api/bumpbar/lights", json=LIGHTS).status_code == 200
+    r = aurora.put("/api/bumpbar/map", json={"tap": {"k1": "none"}})
+    assert r.status_code == 200
+    data = aurora.get("/api/bumpbar").json()
+    assert data["lights"] == LIGHTS and data["map"]["tap"]["k1"] == "none"
+
+
+def test_put_map_then_lights_keeps_both(aurora):
+    aurora.put("/api/bumpbar/map", json={"tap": {"k2": "none"}})
+    aurora.put("/api/bumpbar/lights", json={**LIGHTS, "brightness": 10})
+    data = aurora.get("/api/bumpbar").json()
+    assert data["map"]["tap"]["k2"] == "none" and data["lights"]["brightness"] == 10
+
+
+def test_reset_keeps_lights(aurora):
+    aurora.put("/api/bumpbar/lights", json=LIGHTS)
+    aurora.put("/api/bumpbar/map", json={"tap": {"k1": "none"}})
+    aurora.post("/api/bumpbar/map/reset")
+    data = aurora.get("/api/bumpbar").json()
+    assert data["lights"] == LIGHTS and data["map"]["tap"]["k1"] == "mode_prev"
+
+
+def test_put_lights_rejects_bad(aurora):
+    r = aurora.put("/api/bumpbar/lights", json={**LIGHTS, "brightness": 300})
+    assert r.status_code == 400
+
+
+def test_put_lights_on_m4220_400(client):
+    r = client.put("/api/bumpbar/lights", json=LIGHTS)
+    assert r.status_code == 400 and "no lights" in r.json()["detail"]
+
+
+def test_unknown_pad_get_200_with_pad_error(paths, monkeypatch):
+    monkeypatch.setattr(config, "BUMPBAR_PAD", "x")
+    r = TestClient(app).get("/api/bumpbar")
+    assert r.status_code == 200
+    data = r.json()
+    assert data["pad_error"] == "unknown pad 'x'" and data["pad"] is None
+    assert data["map"] == {} and data["buttons"] == []
