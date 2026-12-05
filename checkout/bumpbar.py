@@ -22,7 +22,7 @@ import sys
 import time
 from datetime import datetime, timezone
 
-from checkout import config
+from checkout import bumpbar_pads, config
 from checkout.bumpbar_actions import BY_ID, ActionError, ApiClient, Runner
 from checkout.bumpbar_map import SHIFT, MapError, button_for, default_map, load_map
 from checkout.state import atomic_write_json
@@ -38,6 +38,11 @@ EV_KEY = 1  # linux input-event-codes.h
 
 def _log(msg: str) -> None:
     print(f"[{datetime.now().strftime('%H:%M:%S')}] bumpbar: {msg}", flush=True)
+
+
+def device_path() -> str:
+    """The keyboard node to open: CHECKOUT_BUMPBAR_DEVICE, else the pad's own."""
+    return config.BUMPBAR_DEVICE or bumpbar_pads.active().device
 
 
 def _now_iso() -> str:
@@ -210,7 +215,7 @@ class Service:
         self.runner = runner
         self.watcher = watcher
         self.status = status
-        self.opener = opener or (lambda: open_devices(config.BUMPBAR_DEVICE))
+        self.opener = opener or (lambda: open_devices(device_path()))
         self.sleep = sleep
         self.keypad = Keypad()
 
@@ -314,7 +319,7 @@ def main(argv: list[str] | None = None) -> int:
                         help="print key codes instead of running actions")
     args = parser.parse_args(argv)
     if args.capture:
-        return capture(config.BUMPBAR_DEVICE)
+        return capture(device_path())
 
     stopping = False
 
@@ -326,7 +331,7 @@ def main(argv: list[str] | None = None) -> int:
     signal.signal(signal.SIGINT, _stop)
     status = StatusWriter(config.BUMPBAR_STATUS_PATH)
     service = Service(Runner(ApiClient(config.API_URL)), MapWatcher(config.BUMPBAR_PATH), status)
-    _log(f"watching {config.BUMPBAR_DEVICE}")
+    _log(f"watching {device_path()}")
     try:
         service.run(stop=lambda: stopping)
     finally:

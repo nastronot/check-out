@@ -11,87 +11,36 @@ from __future__ import annotations
 import copy
 import json
 
+from checkout import bumpbar_pads
 from checkout.bumpbar_actions import ACTION_IDS
+from checkout.bumpbar_pads import _WIRE_COLS, ROTATED, Pad, _keycodes  # noqa: F401 (M4220 aliases)
 from checkout.state import atomic_write_json
 
+# The M4220's tables, kept under their old names (tests and callers use them).
 SHIFT = "shift"
 LAYERS = ("tap", "shift")
-
-# Grid order, row by row (col 1, col 2), with each key's legend and cap colour.
-_BUTTONS: tuple[tuple[str, str, str], ...] = (
-    ("decrease", "DECREASE", "red"),
-    ("increase", "INCREASE", "green"),
-    ("previous", "PREVIOUS", "grey"),
-    ("next", "NEXT", "grey"),
-    ("print", "PRINT", "blue"),
-    ("shift", "", "dark"),
-    ("rotate", "ROTATE PAGES", "blue"),
-    ("toggle", "TOGGLE SCREENS", "blue"),
-    ("recall", "RECALL", "blue"),
-    ("serve", "SERVE", "green"),
-)
-BUTTONS: tuple[str, ...] = tuple(b[0] for b in _BUTTONS)
-
-# evdev key codes the firmware sends, by the bar's OWN key positions: column 1
-# top→bottom a-e, column 2 f-j, with the ports along the bottom edge. Plain ints
-# (linux input-event-codes.h) so this module needs no evdev.
-# The bottom switch picks the bar's identity: toward the RJ45 it sends a-j,
-# toward the RJ11 the letter 10 further on, k-t (bench: g→q, b→l, f→p) — most
-# likely so two chained bars can be told apart. Both map to the same buttons.
-_WIRE_COLS = (
-    ((30, 48, 46, 32, 18), (33, 34, 35, 23, 36)),   # a b c d e | f g h i j
-    ((37, 38, 50, 49, 24), (25, 16, 19, 31, 20)),   # k l m n o | p q r s t
-)
-
-# The bar is mounted ROTATED 180° (ports on top) with every cap moved so the
-# legends read upright in the usual layout. Each position now holds the switch
-# that used to sit diagonally opposite: top-left DECREASE sends j, bottom-right
-# SERVE sends a. Set False for a bar mounted ports-down.
-ROTATED = True
+BUTTONS: tuple[str, ...] = tuple(b.id for b in bumpbar_pads.M4220.buttons)
+KEYCODES: dict[int, str] = dict(bumpbar_pads.M4220.keycodes)
 
 
-def _keycodes(rotated: bool) -> dict[int, str]:
-    out: dict[int, str] = {}
-    for col1, col2 in _WIRE_COLS:
-        wire = [code for pair in zip(col1, col2) for code in pair]   # grid order
-        if rotated:
-            wire.reverse()
-        out.update(zip(wire, BUTTONS))
-    return out
-
-
-KEYCODES: dict[int, str] = _keycodes(ROTATED)
-
-_DEFAULT = {
-    "tap": {
-        "decrease": "brightness_down", "increase": "brightness_up",
-        "previous": "mode_prev", "next": "mode_next",
-        "print": "mode_cycle", "rotate": "mode_option",
-        "toggle": "blank_toggle", "recall": "news_toggle", "serve": "open_headline",
-    },
-    "shift": {
-        "decrease": "volume_down", "increase": "volume_up",
-        "previous": "media_prev", "next": "media_next",
-        "print": "screenshot", "rotate": "audio_output_next",
-        "toggle": "mic_mute", "recall": "lock", "serve": "media_play_pause",
-    },
-}
+def _pad(pad: Pad | None) -> Pad:
+    return pad if pad is not None else bumpbar_pads.active()
 
 
 class MapError(ValueError):
     """The map is malformed; the message says why."""
 
 
-def button_info() -> list[dict]:
-    return [{"id": i, "legend": legend, "color": color} for i, legend, color in _BUTTONS]
+def button_info(pad: Pad | None = None) -> list[dict]:
+    return [{"id": b.id, "legend": b.legend, "color": b.color} for b in _pad(pad).buttons]
 
 
-def button_for(code: int) -> str | None:
-    return KEYCODES.get(code)
+def button_for(code: int, pad: Pad | None = None) -> str | None:
+    return _pad(pad).keycodes.get(code)
 
 
-def default_map() -> dict:
-    return copy.deepcopy(_DEFAULT)
+def default_map(pad: Pad | None = None) -> dict:
+    return copy.deepcopy({k: dict(v) for k, v in _pad(pad).default_map.items()})
 
 
 def validate_map(data) -> dict:

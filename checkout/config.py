@@ -75,14 +75,17 @@ LIBRARY_PATH: str = os.environ.get("CHECKOUT_LIBRARY_PATH", "./library.json")
 # BUMPBAR_PATH: the key map — the web WRITES it, the bump bar service reads it.
 # BUMPBAR_STATUS_PATH: the service WRITES it; the web reads it for the page.
 # Only machines with a bar run the service (install.sh --bumpbar).
-BUMPBAR_PATH: str = os.environ.get("CHECKOUT_BUMPBAR_PATH", "./bumpbar.json")
+# BUMPBAR_PAD (v1.12.0): which pad this machine has, m4220 (dad) | aurora (work).
+# Each pad keeps its own map file, so trying one pad never touches the other's map.
+BUMPBAR_PAD: str = os.environ.get("CHECKOUT_BUMPBAR", "m4220")
+BUMPBAR_PATH: str = os.environ.get("CHECKOUT_BUMPBAR_PATH") or (
+    "./bumpbar.json" if BUMPBAR_PAD == "m4220" else f"./bumpbar-{BUMPBAR_PAD}.json"
+)
 BUMPBAR_STATUS_PATH: str = os.environ.get(
     "CHECKOUT_BUMPBAR_STATUS_PATH", "./bumpbar-status.json"
 )
-BUMPBAR_DEVICE: str = os.environ.get(
-    "CHECKOUT_BUMPBAR_DEVICE",
-    "/dev/input/by-id/usb-Heng_Yu_Technology_M4220-event-kbd",
-)
+# None = the pad's own default node (bumpbar_pads.Pad.device).
+BUMPBAR_DEVICE: str | None = os.environ.get("CHECKOUT_BUMPBAR_DEVICE") or None
 # Where the bump bar service reaches the web API (check-out actions go through it).
 API_URL: str = os.environ.get("CHECKOUT_API", "http://127.0.0.1:8000")
 
