@@ -26,6 +26,7 @@ from checkout import bumpbar_pads, config
 from checkout.bumpbar_actions import BY_ID, ActionError, ApiClient, Runner
 from checkout.bumpbar_map import SHIFT, MapError, button_for, default_map, load_map
 from checkout.state import atomic_write_json
+from checkout.usbsys import input_usb_device as _usb_device
 
 RETRY_S = 2.0
 HEARTBEAT_S = 2.0
@@ -144,18 +145,6 @@ class StatusWriter:
     def close(self) -> None:
         self.fields.update(alive=False, connected=False)
         self._write()
-
-
-def _usb_device(sysfs: str, event: str) -> str | None:
-    """The USB device directory an input node belongs to: inputN's parents are
-    input/ → the HID device → the USB interface → the USB device."""
-    try:
-        real = os.path.realpath(os.path.join(sysfs, event, "device"), strict=True)
-    except OSError:
-        return None
-    for _ in range(4):
-        real = os.path.dirname(real)
-    return real
 
 
 def device_nodes(kbd_path: str, sysfs: str = "/sys/class/input",
