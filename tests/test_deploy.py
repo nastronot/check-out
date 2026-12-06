@@ -143,7 +143,7 @@ def test_install_writes_display_env_file():
         body = fh.read()
     assert "--display" in body and "--port" in body
     assert ".config/checkout/env" in body
-    assert "CHECKOUT_DISPLAY=" in body and "CHECKOUT_PORT=" in body
+    assert "set_env CHECKOUT_DISPLAY" in body and "set_env CHECKOUT_PORT" in body
 
 
 def test_install_rejects_a_bad_display_before_systemd():
@@ -193,16 +193,68 @@ def test_bench_hp_refuses_an_unpinned_installed_daemon():
 UDEV_RULE = os.path.join(DEPLOY, "udev", "70-checkout-bumpbar.rules")
 
 
-def test_udev_rule_matches_only_the_bar_and_uses_uaccess():
+def _udev_rules():
     with open(UDEV_RULE, encoding="utf-8") as fh:
         text = fh.read()
-    rules = [ln for ln in text.splitlines() if ln.strip() and not ln.startswith("#")]
-    assert len(rules) == 1
-    assert 'ATTRS{idVendor}=="0f39"' in rules[0]
-    assert 'ATTRS{idProduct}=="0101"' in rules[0]
-    assert 'TAG+="uaccess"' in rules[0]
-    # A per-device ACL for the seat user, never a group/mode that opens every keyboard.
-    assert "MODE" not in rules[0] and "GROUP" not in rules[0]
+    return [ln for ln in text.splitlines() if ln.strip() and not ln.startswith("#")]
+
+
+def test_udev_rule_matches_only_the_pads_and_uses_uaccess():
+    rules = _udev_rules()
+    assert len(rules) == 3
+    for rule in rules:
+        assert 'TAG+="uaccess"' in rule
+        # A per-device ACL for the seat user, never a group/mode that opens every keyboard.
+        assert "MODE" not in rule and "GROUP" not in rule
+    assert 'SUBSYSTEM=="input", ATTRS{idVendor}=="0f39", ATTRS{idProduct}=="0101", TAG+="uaccess"' in rules
+
+
+def test_udev_rule_covers_aurora_input_and_hidraw():
+    rules = _udev_rules()
+    assert 'SUBSYSTEM=="input", ATTRS{idVendor}=="69f9", ATTRS{idProduct}=="0009", TAG+="uaccess"' in rules
+    assert 'KERNEL=="hidraw*", ATTRS{idVendor}=="69f9", ATTRS{idProduct}=="0009", TAG+="uaccess"' in rules
+
+
+def test_web_and_bumpbar_read_env_file():
+    for svc in ("checkout-web", "checkout-bumpbar"):
+        with open(os.path.join(DEPLOY, "systemd", f"{svc}.service"), encoding="utf-8") as fh:
+            assert "EnvironmentFile=-%h/.config/checkout/env" in fh.read(), svc
+
+
+def test_install_bumpbar_takes_pad():
+    with open(os.path.join(DEPLOY, "install.sh"), encoding="utf-8") as fh:
+        body = fh.read()
+    assert "--bumpbar [m4220|aurora]" in body
+    assert "CHECKOUT_BUMPBAR" in body
+
+
+def _run_set_env(tmp_path, *pairs):
+    """Run install.sh's set_env helper on its own (sourced from the script)."""
+    script = os.path.join(DEPLOY, "install.sh")
+    env_file = tmp_path / "env"
+    calls = " && ".join(f"set_env {k} {v}" for k, v in pairs)
+    cmd = (f'eval "$(sed -n \'/^set_env() {{/,/^}}/p\' {script})" && '
+           f'ENV_FILE={env_file} && {calls}')
+    subprocess.run(["bash", "-c", cmd], check=True)
+    return env_file.read_text()
+
+
+def test_install_set_env_keeps_other_lines(tmp_path):
+    (tmp_path / "env").write_text("CHECKOUT_DISPLAY=hp\nCHECKOUT_PORT=/dev/x\n")
+    out = _run_set_env(tmp_path, ("CHECKOUT_BUMPBAR", "aurora"))
+    assert out == "CHECKOUT_DISPLAY=hp\nCHECKOUT_PORT=/dev/x\nCHECKOUT_BUMPBAR=aurora\n"
+    out = _run_set_env(tmp_path, ("CHECKOUT_DISPLAY", "ibm"), ("CHECKOUT_BUMPBAR", "m4220"))
+    assert out == "CHECKOUT_DISPLAY=ibm\nCHECKOUT_PORT=/dev/x\nCHECKOUT_BUMPBAR=m4220\n"
+
+
+CHEZMOI = os.path.expanduser("~/.local/share/chezmoi")
+
+
+@pytest.mark.skipif(not os.path.isdir(CHEZMOI), reason="no chezmoi source here")
+def test_chezmoi_udev_copy_matches():
+    with open(UDEV_RULE, "rb") as a, open(
+            os.path.join(CHEZMOI, "assets", "udev", "70-checkout-bumpbar.rules"), "rb") as b:
+        assert a.read() == b.read()
 
 
 def test_install_makes_bumpbar_opt_in():

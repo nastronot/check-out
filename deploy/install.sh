@@ -4,7 +4,8 @@
 #
 # Installs checkout-daemon, checkout-audioviz, and checkout-web as ~/.config
 # user units that start on login, plus checkout-bumpbar with --bumpbar (only a
-# machine with a TG3 bump bar; once installed, later runs keep it). USER (not system) services so they inherit
+# machine with a keypad: m4220, the default, or aurora; once installed, later
+# runs keep it). USER (not system) services so they inherit
 # the logged-in user's PipeWire session — required for spectrum monitor capture.
 # We deliberately do NOT enable lingering (see the note at the end).
 #
@@ -14,12 +15,19 @@ set -euo pipefail
 DISPLAY_KIND=""
 DISPLAY_PORT=""
 BUMPBAR=0
+BUMPBAR_PAD=""
 while [ $# -gt 0 ]; do
 	case "$1" in
 	--display) DISPLAY_KIND="${2:-}"; shift 2 ;;
 	--port) DISPLAY_PORT="${2:-}"; shift 2 ;;
-	--bumpbar) BUMPBAR=1; shift ;;
-	*) echo "usage: install.sh [--display ibm|hp] [--port /dev/serial/by-id/...] [--bumpbar]" >&2; exit 2 ;;
+	--bumpbar)
+		BUMPBAR=1
+		case "${2:-}" in
+		m4220 | aurora) BUMPBAR_PAD="$2"; shift 2 ;;
+		*) shift ;;
+		esac
+		;;
+	*) echo "usage: install.sh [--display ibm|hp] [--port /dev/serial/by-id/...] [--bumpbar [m4220|aurora]]" >&2; exit 2 ;;
 	esac
 done
 case "${DISPLAY_KIND}" in
@@ -82,8 +90,24 @@ for svc in "${SERVICES[@]}"; do
 	echo "installed ${dst}"
 done
 
-# --- per-machine display choice ----------------------------------------------
+# --- per-machine settings: ~/.config/checkout/env ----------------------------
 ENV_FILE="${HOME}/.config/checkout/env"
+
+# set_env KEY VALUE: set one line of the env file in place (appended if new),
+# keeping every other line: --display must not drop CHECKOUT_BUMPBAR, nor the reverse.
+set_env() {
+	mkdir -p "$(dirname "${ENV_FILE}")"
+	touch "${ENV_FILE}"
+	local tmp
+	tmp="$(mktemp)"
+	awk -v k="$1" -v v="$2" '
+		index($0, k "=") == 1 { print k "=" v; done = 1; next }
+		{ print }
+		END { if (!done) print k "=" v }
+	' "${ENV_FILE}" >"${tmp}"
+	mv "${tmp}" "${ENV_FILE}"
+}
+
 if [ -n "${DISPLAY_KIND}" ]; then
 	if [ -z "${DISPLAY_PORT}" ]; then
 		shopt -s nullglob
@@ -97,14 +121,18 @@ if [ -n "${DISPLAY_KIND}" ]; then
 		fi
 		DISPLAY_PORT="${ports[0]}"
 	fi
-	mkdir -p "$(dirname "${ENV_FILE}")"
-	printf 'CHECKOUT_DISPLAY=%s\nCHECKOUT_PORT=%s\n' "${DISPLAY_KIND}" "${DISPLAY_PORT}" >"${ENV_FILE}"
+	set_env CHECKOUT_DISPLAY "${DISPLAY_KIND}"
+	set_env CHECKOUT_PORT "${DISPLAY_PORT}"
 	echo "display: ${DISPLAY_KIND} on ${DISPLAY_PORT} (${ENV_FILE})"
 elif [ -f "${ENV_FILE}" ]; then
 	echo "display: keeping ${ENV_FILE} (no --display given):"
 	sed 's/^/  /' "${ENV_FILE}"
 else
 	echo "display: defaults (ibm, /dev/ttyUSB0) — no --display given"
+fi
+if [ -n "${BUMPBAR_PAD}" ]; then
+	set_env CHECKOUT_BUMPBAR "${BUMPBAR_PAD}"
+	echo "bump bar: ${BUMPBAR_PAD} (${ENV_FILE})"
 fi
 SERIAL_PORT="${DISPLAY_PORT:-$(sed -n 's/^CHECKOUT_PORT=//p' "${ENV_FILE}" 2>/dev/null || true)}"
 SERIAL_PORT="${SERIAL_PORT:-/dev/ttyUSB0}"
@@ -130,11 +158,10 @@ systemctl --user --no-pager status "${SERVICES[@]}" || true
 
 # --- bump bar: the one-time udev rule (needs sudo, so it is printed) ---------
 if [[ " ${SERVICES[*]} " == *" checkout-bumpbar "* ]] &&
-	[ ! -f /etc/udev/rules.d/70-checkout-bumpbar.rules ]; then
+	! cmp -s "${REPO_ROOT}/deploy/udev/70-checkout-bumpbar.rules" /etc/udev/rules.d/70-checkout-bumpbar.rules; then
 	echo
-	echo "bump bar: one sudo step gives you access to the bar (and only the bar):"
-	echo "  sudo install -m 644 ${REPO_ROOT}/deploy/udev/70-checkout-bumpbar.rules /etc/udev/rules.d/"
-	echo "  sudo udevadm control --reload && sudo udevadm trigger --subsystem-match=input"
+	echo "bump bar: one sudo step gives you access to the pad (and only the pad):"
+	echo "  sudo install -m 644 ${REPO_ROOT}/deploy/udev/70-checkout-bumpbar.rules /etc/udev/rules.d/ && sudo udevadm control --reload && sudo udevadm trigger --subsystem-match=input --subsystem-match=hidraw"
 fi
 
 # --- serial port: the daemon needs the port's group (uucp on Arch) ----------

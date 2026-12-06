@@ -7,6 +7,7 @@ Documentation=https://github.com/check-out
 # prior ordering was removed (a boot-time cycle).
 
 [Service]
+EnvironmentFile=-%h/.config/checkout/env
 Type=simple
 WorkingDirectory=__CHECKOUT_REPO__
 ExecStart=__CHECKOUT_REPO__/.venv/bin/uvicorn web.app:app --host 127.0.0.1 --port 8000 --no-access-log

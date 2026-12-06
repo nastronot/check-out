@@ -1,5 +1,5 @@
 [Unit]
-Description=check-out bump bar (TG3 M4220 keys drive check-out + desktop)
+Description=check-out bump bar (the machine's keypad drives check-out + desktop)
 Documentation=https://github.com/check-out
 # Opt-in: installed only on a machine with a bar (install.sh --bumpbar). NO
 # ordering to the other checkout-* units (see checkout-audioviz.service for the
@@ -9,6 +9,7 @@ Documentation=https://github.com/check-out
 # the logged-in Wayland session.
 
 [Service]
+EnvironmentFile=-%h/.config/checkout/env
 Type=simple
 WorkingDirectory=__CHECKOUT_REPO__
 ExecStart=__CHECKOUT_REPO__/.venv/bin/python -m checkout.bumpbar

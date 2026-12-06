@@ -1,7 +1,14 @@
-# check-out: give the logged-in user access to the TG3 M4220 bump bar ONLY.
+# check-out: give the logged-in user access to the bump bar pads ONLY.
 # uaccess = a per-device ACL for the active seat's user, applied by
 # 73-seat-late.rules, so this file must sort before 73. NOT the input group:
 # that would let every program the user runs read every keyboard.
 # Install: sudo install -m 644 deploy/udev/70-checkout-bumpbar.rules /etc/udev/rules.d/
-#          sudo udevadm control --reload && sudo udevadm trigger --subsystem-match=input
+#          sudo udevadm control --reload && sudo udevadm trigger --subsystem-match=input --subsystem-match=hidraw
+# On dad and work chezmoi installs this file (assets/udev/, a byte-for-byte copy).
+#
+# TG3 M4220 bump bar (dad): its input nodes.
 SUBSYSTEM=="input", ATTRS{idVendor}=="0f39", ATTRS{idProduct}=="0101", TAG+="uaccess"
+# momokai Aurora macro pad (work): its input nodes, and its raw HID nodes so the
+# service can set the backlight over VIA.
+SUBSYSTEM=="input", ATTRS{idVendor}=="69f9", ATTRS{idProduct}=="0009", TAG+="uaccess"
+KERNEL=="hidraw*", ATTRS{idVendor}=="69f9", ATTRS{idProduct}=="0009", TAG+="uaccess"
