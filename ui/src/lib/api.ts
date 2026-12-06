@@ -12,7 +12,7 @@ import type {
   NewsCatalogue,
   Status,
 } from './types';
-import type { BumpBar, BumpMap } from './bumpbar';
+import type { BumpBar, BumpLights, BumpMap } from './bumpbar';
 
 const JSON_HEADERS = { 'Content-Type': 'application/json' };
 
@@ -99,3 +99,11 @@ export const putBumpbarMap = (map: BumpMap) =>
 
 export const resetBumpbarMap = () =>
   req<BumpMap>('/api/bumpbar/map/reset', { method: 'POST' });
+
+/** Store the pad's backlight; the service sends it to the pad. Returns the stored lights. */
+export const putBumpbarLights = (lights: BumpLights) =>
+  req<BumpLights>('/api/bumpbar/lights', {
+    method: 'PUT',
+    headers: JSON_HEADERS,
+    body: JSON.stringify(lights),
+  });

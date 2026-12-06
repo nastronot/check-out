@@ -7,7 +7,13 @@ import {
   isNewPress,
   routeFromHash,
   showBumpbarNav,
+  hueCss,
+  keyTip,
+  lightsOn,
+  withLights,
   type BumpAction,
+  type BumpLights,
+  type BumpPad,
 } from '../lib/bumpbar';
 
 const acts: BumpAction[] = [
@@ -64,5 +70,86 @@ describe('isNewPress', () => {
     expect(isNewPress('2026-09-28T12:00:00Z', '2026-09-28T12:00:00Z')).toBe(false);
     expect(isNewPress('2026-09-28T12:00:00Z', '2026-09-28T12:00:01Z')).toBe(true);
     expect(isNewPress('2026-09-28T12:00:00Z', null)).toBe(false);
+  });
+});
+
+// --- per pad + lights (v1.12.0) ---------------------------------------------
+const tipActs: BumpAction[] = [
+  { id: 'mode_next', label: 'next mode', group: 'checkout', hint: '', repeat: false },
+  { id: 'media_next', label: 'next track', group: 'system', hint: '', repeat: false },
+  { id: 'mode_prev', label: 'previous mode', group: 'checkout', hint: '', repeat: false },
+];
+
+const m4220: BumpPad = {
+  id: 'm4220',
+  name: 'TG3 M4220',
+  layers: ['tap', 'shift'],
+  shift: 'shift',
+  buttons: [
+    { id: 'next', legend: 'NEXT', color: 'grey' },
+    { id: 'shift', legend: '', color: 'dark' },
+  ],
+  cols: 2,
+  knob: null,
+  has_lights: false,
+  effects: [],
+};
+
+const aurora: BumpPad = {
+  ...m4220,
+  id: 'aurora',
+  name: 'momokai Aurora',
+  layers: ['tap'],
+  shift: null,
+  buttons: [{ id: 'k1', legend: 'F13', color: 'dark' }],
+  cols: 3,
+  knob: 'volume · push mute (desktop)',
+  has_lights: true,
+  effects: [
+    { id: 0, label: 'off', uses_speed: false },
+    { id: 1, label: 'solid', uses_speed: false },
+  ],
+};
+
+const L: BumpLights = { effect: 1, brightness: 255, hue: 0, sat: 0, speed: 127 };
+
+describe('keyTip', () => {
+  it('shows only the tap action on a pad without shift', () => {
+    expect(keyTip(aurora, { tap: { k1: 'mode_prev' } }, tipActs, 'k1')).toBe('previous mode');
+  });
+  it('shows both layers on the M4220', () => {
+    const map = { tap: { next: 'mode_next' }, shift: { next: 'media_next' } };
+    expect(keyTip(m4220, map, tipActs, 'next')).toBe('next mode  ·  shift: next track');
+  });
+  it('explains the shift key', () => {
+    expect(keyTip(m4220, { tap: {}, shift: {} }, tipActs, 'shift')).toBe('Shift: tap it, then a key');
+  });
+});
+
+describe('lightsOn', () => {
+  it('is off for effect 0 or no lights', () => {
+    expect(lightsOn({ ...L, effect: 0 })).toBe(false);
+    expect(lightsOn(null)).toBe(false);
+  });
+  it('is on for any other effect', () => {
+    expect(lightsOn(L)).toBe(true);
+  });
+});
+
+describe('withLights', () => {
+  it('returns a new object with the patch applied', () => {
+    const next = withLights(L, { brightness: 10 });
+    expect(next).toEqual({ ...L, brightness: 10 });
+    expect(next).not.toBe(L);
+    expect(L.brightness).toBe(255);
+  });
+});
+
+describe('hueCss', () => {
+  it('is white at saturation 0', () => {
+    expect(hueCss(L)).toBe('hsl(0 0% 100%)');
+  });
+  it('scales hue and saturation from 0-255', () => {
+    expect(hueCss({ ...L, hue: 128, sat: 255 })).toBe('hsl(180 100% 50%)');
   });
 });

@@ -49,7 +49,7 @@
 
   <footer class="footnote">
     {#if route === 'bumpbar'}
-      the bump bar service owns the keypad · this page only writes bumpbar.json
+      the bump bar service owns the keypad · this page only writes its key map file
     {:else}
       daemon owns the serial port · this UI only reads status.json &amp; writes
       state.json
