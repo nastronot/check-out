@@ -29,7 +29,7 @@ from datetime import datetime, timezone
 
 from checkout import bumpbar_pads, config
 from checkout.bumpbar_actions import BY_ID, ActionError, ApiClient, Runner
-from checkout.bumpbar_map import MapError, button_for, default_map, load_map
+from checkout.bumpbar_map import MapError, button_for, default_map, load_map_checked
 from checkout.bumpbar_pads import Pad, PadError
 from checkout.state import atomic_write_json
 from checkout.usbsys import input_usb_device as _usb_device
@@ -119,8 +119,9 @@ class MapWatcher:
         if mtime != self._mtime:
             self._mtime = mtime
             try:
-                self._map = load_map(self.path, self.pad)
-                self.error = None
+                self._map, self.error = load_map_checked(self.path, self.pad)
+                if self.error:
+                    _log(f"map: {self.error} (keys kept, lights left alone)")
             except MapError as exc:
                 self.error = str(exc)
                 _log(f"map: {exc} (keeping the last good map)")

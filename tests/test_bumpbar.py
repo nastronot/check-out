@@ -502,3 +502,12 @@ def test_lights_sync_reports_open_error(tmp_path):
     svc.run(stop=lambda: next(ticks))
     assert "/dev/hidraw16" in _st(tmp_path)["lights_error"]
     assert runner.done == ["mode_prev"]
+
+
+def test_watcher_keeps_keys_when_lights_stale(tmp_path):
+    p = tmp_path / "m.json"
+    p.write_text(json.dumps({"tap": {"k1": "none"}, "lights": {**FACTORY, "effect": 23}}))
+    w = bb.MapWatcher(str(p), AURORA)
+    cur = w.current()
+    assert cur["tap"]["k1"] == "none" and "lights" not in cur
+    assert "unknown effect 23" in w.error

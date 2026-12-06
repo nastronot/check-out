@@ -9,6 +9,7 @@ import {
   showBumpbarNav,
   hueCss,
   keyTip,
+  knownEffect,
   lightsOn,
   withLights,
   type BumpAction,
@@ -151,5 +152,17 @@ describe('hueCss', () => {
   });
   it('scales hue and saturation from 0-255', () => {
     expect(hueCss({ ...L, hue: 128, sat: 255 })).toBe('hsl(180 100% 50%)');
+  });
+});
+
+describe('knownEffect', () => {
+  // The pad may hold an effect the list does not name (before the bench, or
+  // after a firmware change): saving it back would be refused.
+  it('turns an unlisted effect into solid', () => {
+    expect(knownEffect(aurora, { ...L, effect: 23 })).toEqual({ ...L, effect: 1 });
+  });
+  it('keeps a listed effect and off', () => {
+    expect(knownEffect(aurora, L)).toBe(L);
+    expect(knownEffect(aurora, { ...L, effect: 0 }).effect).toBe(0);
   });
 });

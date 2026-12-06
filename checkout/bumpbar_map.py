@@ -105,20 +105,43 @@ def _read(path: str):
         raise MapError(f"cannot read {path}: {exc}") from None
 
 
-def load_map(path: str, pad: Pad | None = None) -> dict:
-    """The map on disk, completed from defaults; defaults when the file is absent.
-    ``lights`` is present only when the file has it (absent = leave the pad be)."""
+def load_map_checked(path: str, pad: Pad | None = None) -> tuple[dict, str | None]:
+    """The map on disk, completed from defaults (defaults when the file is
+    absent), plus a problem to report or None. ``lights`` is present only when
+    the file has valid ones (absent = leave the pad be).
+
+    Lights that no longer validate (say an effect number the pad stopped
+    listing) are SET ASIDE, not fatal: the key map still loads, and the problem
+    is reported. Otherwise one stale field would lock the whole file, every
+    save from the page would fail, and a restart would fall back to the
+    default keys. A bad key map still raises MapError."""
+    pad = _pad(pad)
     data = _read(path)
-    return default_map(pad) if data is None else validate_map(data, pad)
+    if data is None:
+        return default_map(pad), None
+    try:
+        return validate_map(data, pad), None
+    except MapError as exc:
+        if not (isinstance(data, dict) and LIGHTS in data):
+            raise
+        keys_only = {k: v for k, v in data.items() if k != LIGHTS}
+        return validate_map(keys_only, pad), f"lights ignored: {exc}"
+
+
+def load_map(path: str, pad: Pad | None = None) -> dict:
+    """``load_map_checked`` without the problem."""
+    return load_map_checked(path, pad)[0]
 
 
 def _stored_lights(path: str, pad: Pad):
-    """The lights already on disk, or None (also when the file is unreadable)."""
+    """The VALID lights already on disk, or None (also when the file is
+    unreadable or its lights no longer validate)."""
     try:
         data = _read(path)
+        lights = data.get(LIGHTS) if isinstance(data, dict) else None
+        return None if lights is None else validate_lights(lights, pad)
     except MapError:
         return None
-    return data.get(LIGHTS) if isinstance(data, dict) else None
 
 
 def save_map(path: str, data, pad: Pad | None = None) -> dict:

@@ -148,3 +148,11 @@ export function hueCss(l: BumpLights): string {
   const s = Math.round((l.sat * 100) / 255);
   return `hsl(${h} ${s}% ${100 - Math.round(s / 2)}%)`;
 }
+
+/** Lights whose effect the pad lists; an unlisted one (the pad's own value
+ *  before the bench, or after a firmware change) becomes solid, so saving it
+ *  back is never refused. Off (0) is always listed. */
+export function knownEffect(pad: BumpPad, l: BumpLights): BumpLights {
+  if (l.effect === OFF_EFFECT || pad.effects.some((x) => x.id === l.effect)) return l;
+  return { ...l, effect: 1 };
+}

@@ -166,3 +166,46 @@ def test_save_map_without_lights_keeps_stored_lights(tmp_path):
     bm.save_map(p, {"tap": {"k2": "none"}}, AURORA)
     stored = bm.load_map(p, AURORA)
     assert stored["tap"]["k2"] == "none" and stored["lights"] == LIGHTS
+
+
+# --- a stale lights block must not lock the key map (final review #1) ---------
+STALE = {**LIGHTS, "effect": 23}   # an effect id the pad no longer lists
+
+
+def _write_stale(tmp_path):
+    p = tmp_path / "m.json"
+    p.write_text(json.dumps({"tap": {"k1": "none"}, "lights": STALE}))
+    return str(p)
+
+
+def test_load_keeps_key_map_when_lights_are_stale(tmp_path):
+    p = _write_stale(tmp_path)
+    loaded, problem = bm.load_map_checked(p, AURORA)
+    assert loaded["tap"]["k1"] == "none" and "lights" not in loaded
+    assert "unknown effect 23" in problem
+    assert bm.load_map(p, AURORA)["tap"]["k1"] == "none"
+
+
+def test_save_map_drops_stale_lights(tmp_path):
+    p = _write_stale(tmp_path)
+    stored = bm.save_map(p, {"tap": {"k2": "none"}}, AURORA)
+    assert stored["tap"]["k2"] == "none" and "lights" not in stored
+
+
+def test_reset_with_stale_lights_works(tmp_path):
+    p = _write_stale(tmp_path)
+    stored = bm.save_map(p, bm.default_map(AURORA), AURORA)
+    assert stored["tap"]["k1"] == "mode_prev" and "lights" not in stored
+
+
+def test_save_lights_replaces_stale_lights(tmp_path):
+    p = _write_stale(tmp_path)
+    stored = bm.save_lights(p, LIGHTS, AURORA)
+    assert stored["lights"] == LIGHTS and stored["tap"]["k1"] == "none"
+
+
+def test_bad_key_map_still_an_error(tmp_path):
+    p = tmp_path / "m.json"
+    p.write_text(json.dumps({"tap": {"k1": "rm -rf"}, "lights": LIGHTS}))
+    with pytest.raises(bm.MapError):
+        bm.load_map(str(p), AURORA)

@@ -248,7 +248,7 @@ def get_bumpbar() -> dict:
     current: dict = {}
     if pad is not None:
         try:
-            current = bumpbar_map.load_map(_config.BUMPBAR_PATH, pad)
+            current, map_error = bumpbar_map.load_map_checked(_config.BUMPBAR_PATH, pad)
         except bumpbar_map.MapError as exc:
             current, map_error = bumpbar_map.default_map(pad), str(exc)
     lights = current.pop(bumpbar_map.LIGHTS, None)

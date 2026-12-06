@@ -8,6 +8,7 @@
     isFlashing,
     isNewPress,
     keyTip,
+    knownEffect,
     lightsOn,
     OFF_EFFECT,
     withLights,
@@ -158,7 +159,9 @@
   $: current = pad?.buttons.find((b) => b.id === selected) ?? null;
   $: isShift = !!pad && pad.shift !== null && selected === pad.shift;
   $: oneLayer = (pad?.layers.length ?? 0) === 1;
-  $: shown = data?.lights ?? status?.lights ?? FACTORY_LIGHTS;
+  $: shown = pad
+    ? knownEffect(pad, data?.lights ?? status?.lights ?? FACTORY_LIGHTS)
+    : FACTORY_LIGHTS;
   $: if (shown.effect !== OFF_EFFECT) lastEffect = shown.effect;
   $: litEffects = pad?.effects.filter((x) => x.id !== OFF_EFFECT) ?? [];
   $: usesSpeed = !!pad?.effects.find((x) => x.id === shown.effect)?.uses_speed;

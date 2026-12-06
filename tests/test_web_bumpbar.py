@@ -137,3 +137,13 @@ def test_unknown_pad_get_200_with_pad_error(paths, monkeypatch):
     data = r.json()
     assert data["pad_error"] == "unknown pad 'x'" and data["pad"] is None
     assert data["map"] == {} and data["buttons"] == []
+
+
+def test_stale_lights_reported_but_map_served(aurora, paths):
+    m, _ = paths
+    m.write_text(json.dumps({"tap": {"k1": "none"}, "lights": {**LIGHTS, "effect": 23}}))
+    data = aurora.get("/api/bumpbar").json()
+    assert data["map"]["tap"]["k1"] == "none" and data["lights"] is None
+    assert "unknown effect 23" in data["map_error"]
+    assert aurora.put("/api/bumpbar/lights", json=LIGHTS).status_code == 200
+    assert aurora.get("/api/bumpbar").json()["map_error"] is None
