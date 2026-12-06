@@ -263,3 +263,63 @@ open every keyboard to every program.
 
 `python -m checkout.bumpbar --capture` prints raw key codes (stop the service
 first: only one process can grab the bar).
+
+## momokai Aurora macro pad (input, v1.12.0)
+
+A 6-key macro pad with a push-click knob and 6 RGB LEDs (one under each key),
+**work's** check-out keypad (`CHECKOUT_BUMPBAR=aurora`). Set up on dad first.
+
+### Bench facts (dad, 2026-12-04)
+
+| | |
+|---|---|
+| USB ID | `69f9:0009`, "momokai Aurora". ATmega32U4, QMK firmware. Upstream board: `qmk_firmware/keyboards/momokai/aurora` |
+| Input nodes | 5: "momokai Aurora" (boot keyboard, interface 0), and on interface 2: "Mouse", "System Control", "Consumer Control", "Keyboard" (NKRO) |
+| Raw HID | interface 1, usage page `0xFF60` usage `0x61`: QMK's raw HID channel, used by VIA. 32-byte reports in and out. Found by descriptor, never by `hidrawN` number (it moves) |
+| VIA | answers. Protocol version **12**. 4 dynamic layers; layers 1–3 all transparent (`0x0001`) |
+| Layout | knob above the middle; then a 3 × 2 grid. Matrix: knob push `(0,1)`; top row `(1,0) (1,1) (1,2)`; bottom row `(2,0) (2,1) (2,2)` |
+| Factory keymap | knob push Mute, turn VolDown/VolUp; keys `Esc ↑ W / ← ↓ →`. **Not** the upstream `default` keymap: ask the pad, not the source |
+| **Keymap now** | set 2026-12-04 over VIA and read back: top **F13 F14 F15**, bottom **F16 F17 F18**; knob unchanged |
+| Lights | QMK RGB matrix, max brightness 200/255 (VIA's 255 scales to it), off while the host sleeps. Factory: effect 1 (solid colour), white (hue 0, sat 0), brightness 255, speed 127 |
+| Held keys | real key-down and key-up (unlike the M4220's 40 ms taps) |
+| Reflash | hold the top-left key while plugging in (bootmagic → atmel-dfu) |
+
+### VIA commands check-out may send
+
+32-byte packets on the raw HID node, written with a leading report id `0x00`.
+The reply echoes the command byte; `0xFF` first means "unhandled".
+
+| purpose | bytes |
+|---|---|
+| protocol version | `01` → `01 hi lo` |
+| get lighting value | `08 03 <id>` → `08 03 <id> <v…>` |
+| set lighting value | `07 03 <id> <v…>` |
+| save lighting to EEPROM | `09 03` |
+
+Lighting ids on channel 3 (RGB matrix): `1` brightness, `2` effect, `3` speed,
+`4` colour (hue, sat). **Nothing else, ever** (`checkout/via.py` refuses it): `05`
+rewrites a key, `0A` resets EEPROM, `0B` jumps to the bootloader.
+
+### Effect numbers
+
+VIA's effect number is QMK's RGB-matrix mode number, **counting only the effects
+compiled in**, so the firmware's build decides it. The table in
+`bumpbar_pads.AURORA.effects` is **provisional** (upstream compile order) until
+each is confirmed on the pad:
+
+| # | effect | confirmed |
+|---|---|---|
+| 0 | off | — |
+| 1 | solid colour | yes (factory value read back) |
+| 4 | breathing | pending bench |
+| 9 | rainbow (cycle all) | pending bench |
+| 14 | raindrops | pending bench |
+| 16 | hue breathing | pending bench |
+| 17 | hue wave | pending bench |
+| 22 | light on press (solid reactive simple) | pending bench |
+
+### Which node carries the keys
+
+Pending bench: with NKRO on, QMK sends ordinary keys on the interface-2
+"Keyboard" node rather than the boot keyboard. The service reads every grabbed
+node, so either works.

@@ -53,9 +53,12 @@ status.json (daemon WRITES, web reads) <──┘   (mirror of the glass + healt
   Reusable: a future news ticker reads the same fetcher.
 - `frames/news_alert.py` — the NEWS ALERT screen's pure pieces (banner, headline window,
   duration, flash/throb curves).
-- `bumpbar.py` — the bump bar SERVICE (separate process): grabs the bar, one-shot shift,
-  runs actions, writes `bumpbar-status.json`. `bumpbar_map.py` — buttons, key codes, the
-  two-layer map (`bumpbar.json`). `bumpbar_actions.py` — the action catalogue + `Runner`.
+- `bumpbar.py` — the bump bar SERVICE (separate process): grabs the pad, one-shot shift
+  (M4220), runs actions, sends the Aurora's lights (`LightsSync`), writes
+  `bumpbar-status.json`. `bumpbar_pads.py` — one `Pad` record per keypad (buttons, key
+  codes, layers, nodes to skip, light effects). `bumpbar_map.py` — the per-pad map file
+  (+ `lights`). `bumpbar_actions.py` — the action catalogue + `Runner`. `via.py` — the
+  VIA client for the Aurora's lights; `usbsys.py` — which USB device a node is on.
 
 ### Single fast loop (v0.9.0)
 The daemon runs ONE fast loop (~30Hz, `config.LOOP_HZ`), NOT a 250ms tick. Each
@@ -201,14 +204,35 @@ refuses entity bombs and external entities (tests pin it). `status.json`
 only), `shown_at`. It is kept in every mode until the daemon restarts; the waybar
 panel reads it via `/api/status` for its **Read** button.
 
-### Bump bar (v1.9.0)
-A TG3 M4220 10-key keypad on dad (bench facts: `docs/hardware.md`), mounted **rotated 180°** (ports on top): `bumpbar_map.ROTATED` maps each key to the code of the position diagonally opposite. **Opt-in per
-machine** — `install.sh --bumpbar`, chezmoi enables it on dad only; work has no bar.
+### Bump bar (v1.9.0; two pads v1.12.0)
+**One keypad per machine**, `CHECKOUT_BUMPBAR` (`config.BUMPBAR_PAD`, from
+`~/.config/checkout/env`, read by the web AND bump bar units): `m4220` on dad (the
+default), `aurora` on work. A pad is a `bumpbar_pads.Pad`; everything else (service,
+map, API, page) reads the active one. **Each pad has its own map file** (`bumpbar.json`,
+`bumpbar-aurora.json`), so trying one pad never touches the other's map. An unknown
+pad idles with the error in the status file (no crash loop).
+- **M4220 (dad):** 10 keys, mounted **rotated 180°** (ports on top):
+  `bumpbar_pads.ROTATED` maps each key to the code of the position diagonally
+  opposite. Grey key = one-shot shift (below).
+- **Aurora (work):** QMK macro pad, keys set over VIA to **F13–F18** (nothing binds
+  them, so a press goes nowhere if the service is down — **never bind F13–F18 in
+  Hyprland**). Six actions, no shift. Its knob (volume, push mute) rides the
+  "Consumer Control" node, which is **never grabbed** (`Pad.skip_nodes`); keys are
+  read from **every** grabbed node (QMK's NKRO keyboard is a second node).
+- **Aurora lights:** the web writes `lights` (`effect brightness hue sat speed`, ints
+  0–255, effect 0 = off) into the pad's map file; `LightsSync` sends only changed
+  values over hidraw and saves them on the pad, once per change; failures go to
+  `lights_error`, never stopping the keys. **`via.py` may send only VIA bytes
+  `01 07 08 09`, lighting channel 3 only** (a test pins it): the rest of VIA
+  rewrites the keymap, wipes EEPROM or enters the bootloader. Effect numbers count
+  only compiled-in effects: bench-confirm before adding one (`docs/hardware.md`).
+**Opt-in per machine** — `install.sh --bumpbar [m4220|aurora]`; chezmoi enables it on
+dad and work and installs the udev rule (`run_onchange_after_47-checkout-udev-rules`).
 - **Ownership:** the web WRITES `bumpbar.json` (the map), the service WRITES
   `bumpbar-status.json`. The service never touches `state.json`: check-out actions go
   through the web API (`/api/state`, `/api/command`, library recall), like the UI.
-- **Grab:** `EVIOCGRAB` on every input node of the bar's USB device, found through
-  sysfs (`device_nodes`) — by-id misses "Consumer Control". Keys come from the kbd node.
+- **Grab:** `EVIOCGRAB` on every input node of the pad's USB device, found through
+  sysfs (`device_nodes`) — by-id misses "Consumer Control" — minus `Pad.skip_nodes`.
 - **One-shot shift:** the bar sends every key as an instant tap (~40 ms, no repeat), so
   the grey key cannot be held. Tap grey → the next key within `SHIFT_WINDOW_S` (3 s)
   uses the `shift` layer; a shifted `repeat` action (volume/brightness) re-arms it; grey
@@ -228,10 +252,10 @@ machine** — `install.sh --bumpbar`, chezmoi enables it on dad only; work has n
   The pad is drawn like the real bar — legends only; a key's actions are in the side
   panel and its hover tooltip.
   The masthead link shows only when `/api/bumpbar` says `installed` (a status file
-  exists), so work never shows it. `bench-hp.sh` points the bump bar paths into
-  `bench-hp/`.
-- **Access:** `deploy/udev/70-checkout-bumpbar.rules` (`uaccess`, this device only —
-  not the `input` group). Bench: stop the service, then `python -m checkout.bumpbar
+  exists). `bench-hp.sh` points the bump bar paths into `bench-hp/`.
+- **Access:** `deploy/udev/70-checkout-bumpbar.rules` (`uaccess`, these devices only —
+  not the `input` group; the Aurora's `hidraw` too). chezmoi keeps a byte-for-byte copy
+  in `assets/udev/`; a test compares them, so change both. Bench: stop the service, then `python -m checkout.bumpbar
   --capture`. Every press is logged to the journal.
 
 ### UI caching (v1.4.0)
@@ -268,7 +292,7 @@ pip install -r web/requirements.txt
 ( cd ui && npm install && npm run build )   # build the Svelte app -> ui/dist
 uvicorn web.app:app --port 8000 --no-access-log   # serves UI + /api; shares state/status json
 
-# Bump bar (dad only) — separate process, never opens the serial port
+# Bump bar (dad: M4220, work: Aurora) — separate process, never opens the serial port
 pip install -r requirements-bumpbar.txt # evdev
 python -m checkout.bumpbar              # grabs the bar; UI page at /#/bumpbar
 # dev: `uvicorn web.app:app --reload --no-access-log` + `cd ui && npm run dev` (vite proxies /api)
@@ -285,7 +309,7 @@ deploy/bench-hp.sh                      # own files under bench-hp/; Ctrl-C stop
 Env overrides: `CHECKOUT_DISPLAY` (`ibm` | `hp`), `CHECKOUT_PORT`, `CHECKOUT_BAUD`, `CHECKOUT_LOOP_HZ`,
 `CHECKOUT_STATUS_HZ`, `CHECKOUT_STATE_PATH`, `CHECKOUT_STATUS_PATH`,
 `CHECKOUT_LIBRARY_PATH` (web-only), `CHECKOUT_UI_DIST`, `CHECKOUT_SPECTRUM_SOCK`,
-`CHECKOUT_DEVICES_PATH` (audioviz), `CHECKOUT_BUMPBAR_PATH`, `CHECKOUT_BUMPBAR_STATUS_PATH`,
+`CHECKOUT_DEVICES_PATH` (audioviz), `CHECKOUT_BUMPBAR` (`m4220` | `aurora`), `CHECKOUT_BUMPBAR_PATH`, `CHECKOUT_BUMPBAR_STATUS_PATH`,
 `CHECKOUT_BUMPBAR_DEVICE`, `CHECKOUT_API` (bump bar service → web, default `http://127.0.0.1:8000`). Weather needs outbound HTTPS to
 `api.open-meteo.com` from the daemon. `CHECKOUT_TICK_MS` is legacy (the loop now
 uses `LOOP_HZ`; kept for `--once`).

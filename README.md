@@ -330,6 +330,12 @@ the HP's font differs slightly. Glyphs preview exactly.
 
 ## Bump bar (TG3 M4220)
 
+Each machine has one keypad, named by `CHECKOUT_BUMPBAR` in `~/.config/checkout/env`:
+`m4220` (dad, the default) or `aurora` (work). Both are run by the `checkout-bumpbar`
+service and remapped on the same page.
+
+### TG3 M4220 (dad)
+
 A **TG3 KBA-M4220A** 10-key "bump bar" — the keypad a kitchen uses to clear orders
 off a screen — connected over its RJ45-to-USB cable. To Linux it is a plain USB
 keyboard typing `a`–`j`. The `checkout-bumpbar` service **grabs** it (takes it
@@ -366,7 +372,7 @@ API.
 ```bash
 deploy/install.sh --bumpbar     # adds checkout-bumpbar, installs evdev
 sudo install -m 644 deploy/udev/70-checkout-bumpbar.rules /etc/udev/rules.d/
-sudo udevadm control --reload && sudo udevadm trigger --subsystem-match=input
+sudo udevadm control --reload && sudo udevadm trigger --subsystem-match=input --subsystem-match=hidraw
 ```
 
 The udev rule gives the logged-in user access to **this device only**. Joining the
@@ -374,6 +380,24 @@ The udev rule gives the logged-in user access to **this device only**. Joining t
 the bar's edge only changes which letters the keys send (`a`–`j` or `k`–`t`); both
 work. Bench facts (key codes, ports, the firmware's manager mode) are in
 [`docs/hardware.md`](docs/hardware.md).
+
+### momokai Aurora (work)
+
+A 6-key macro pad with a push-click knob and RGB lights under the keys. It runs
+QMK firmware, and its six keys were set (once, over VIA) to send **F13–F18**: key
+codes no program reacts to, so a press reaches nothing even while the service is
+down. **Never bind F13–F18 in Hyprland.**
+
+- **The knob stays the desktop's**: turn for volume, push to mute. The service never
+  grabs the node it arrives on ("Consumer Control").
+- **Six keys, six actions, no shift.** Defaults: previous mode, next mode, cycle style /
+  mode option, news alert on/off, open the last headline.
+- **Lights** (on/off, effect, brightness, colour, saturation, speed) are set on the bump
+  bar page. The page stores them in `bumpbar-aurora.json`; the service sends them to the
+  pad over VIA and saves them on the pad, so they hold with check-out stopped.
+
+Setup: `deploy/install.sh --bumpbar aurora`, plus the same udev rule (it covers both
+pads). On dad and work chezmoi does all of it, including the rule.
 
 ---
 
@@ -600,9 +624,10 @@ link. It's ~70–90 ms on the bench and **can't be removed**; it's physics, not 
 | `CHECKOUT_SPECTRUM_SOCK`       | `$XDG_RUNTIME_DIR/checkout-spectrum.sock` | audioviz → daemon socket                |
 | `CHECKOUT_DEVICES_PATH`        | `./devices.json`                          | listed audio devices (audioviz)         |
 | `CHECKOUT_UI_DIST`             | `ui/dist`                                 | built panel directory (web only)        |
-| `CHECKOUT_BUMPBAR_PATH`        | `./bumpbar.json`                          | the key map (web writes, service reads) |
+| `CHECKOUT_BUMPBAR`             | `m4220`                                   | which keypad: `m4220` or `aurora`       |
+| `CHECKOUT_BUMPBAR_PATH`        | `./bumpbar.json` (`./bumpbar-aurora.json` for the Aurora) | the key map (web writes, service reads) |
 | `CHECKOUT_BUMPBAR_STATUS_PATH` | `./bumpbar-status.json`                   | bump bar service status                 |
-| `CHECKOUT_BUMPBAR_DEVICE`      | `/dev/input/by-id/usb-Heng_Yu_Technology_M4220-event-kbd` | the bar's input device |
+| `CHECKOUT_BUMPBAR_DEVICE`      | the pad's own by-id keyboard node         | the pad's input device                  |
 | `CHECKOUT_API`                 | `http://127.0.0.1:8000`                   | where the bump bar service reaches the web API |
 | `CHECKOUT_DEBUG_TX`            | _(unset)_                                 | `=1` hex-logs every serial write        |
 
