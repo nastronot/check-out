@@ -56,7 +56,7 @@ status.json (daemon WRITES, web reads) <──┘   (mirror of the glass + healt
 - `bumpbar.py` — the bump bar SERVICE (separate process): grabs the pad, one-shot shift
   (M4220), runs actions, sends the Aurora's lights (`LightsSync`), writes
   `bumpbar-status.json`. `bumpbar_pads.py` — one `Pad` record per keypad (buttons, key
-  codes, layers, nodes to skip, light effects). `bumpbar_map.py` — the per-pad map file
+  codes, layers, nodes to skip, the lights-on mode). `bumpbar_map.py` — the per-pad map file
   (+ `lights`). `bumpbar_actions.py` — the action catalogue + `Runner`. `via.py` — the
   VIA client for the Aurora's lights; `usbsys.py` — which USB device a node is on.
 
@@ -219,13 +219,17 @@ pad idles with the error in the status file (no crash loop).
   Hyprland**). Six actions, no shift. Its knob (volume, push mute) rides the
   "Consumer Control" node, which is **never grabbed** (`Pad.skip_nodes`); keys are
   read from **every** grabbed node (QMK's NKRO keyboard is a second node).
-- **Aurora lights:** the web writes `lights` (`effect brightness hue sat speed`, ints
-  0–255, effect 0 = off) into the pad's map file; `LightsSync` sends only changed
-  values over hidraw and saves them on the pad, once per change; failures go to
-  `lights_error`, never stopping the keys. **`via.py` may send only VIA bytes
-  `01 07 08 09`, lighting channel 3 only** (a test pins it): the rest of VIA
-  rewrites the keymap, wipes EEPROM or enters the bootloader. Effect numbers count
-  only compiled-in effects: bench-confirm before adding one (`docs/hardware.md`).
+- **Aurora lights (v1.13.0, needs `firmware/aurora` on the pad):** the web writes
+  `lights` = `{on, brightness, keys: {k1..k6: {color "#rrggbb", level}}}` into the
+  pad's map file; `LightsSync` sends only what changed over hidraw and saves master
+  and keys once each; failures (factory firmware included) go to `lights_error`,
+  never stopping the keys. "On" = the firmware's `per_key` mode (2). **`via.py`'s
+  allow-list (`_allowed`, test-pinned):** version; channel 3 brightness/effect;
+  channel 0 value id 1 for keys 0–5. The rest of VIA rewrites the keymap, wipes
+  EEPROM or enters the bootloader. **Firmware changes** go through
+  `firmware/build.sh` (QMK container, pinned commit) and a reflash at the pad:
+  `firmware/README.md`. Its wire constants are tied to Python by `tests/test_firmware.py`
+  and `tests/test_bumpbar_pads.py`.
 **Opt-in per machine** — `install.sh --bumpbar [m4220|aurora]`; chezmoi enables it on
 dad and work and installs the udev rule (`run_onchange_after_47-checkout-udev-rules`).
 - **Ownership:** the web WRITES `bumpbar.json` (the map), the service WRITES

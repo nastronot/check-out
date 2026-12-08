@@ -282,7 +282,22 @@ A 6-key macro pad with a push-click knob and 6 RGB LEDs (one under each key),
 | **Keymap now** | set 2026-12-04 over VIA and read back: top **F13 F14 F15**, bottom **F16 F17 F18**; knob unchanged |
 | Lights | QMK RGB matrix, max brightness 200/255 (VIA's 255 scales to it), off while the host sleeps. Factory: effect 1 (solid colour), white (hue 0, sat 0), brightness 255, speed 127 |
 | Held keys | real key-down and key-up (unlike the M4220's 40 ms taps) |
-| Reflash | hold the top-left key while plugging in (bootmagic → atmel-dfu) |
+| Reflash | hold the top-left key while plugging in (bootmagic → atmel-dfu, USB `03eb:2ff4`) |
+
+### check-out's firmware (v1.13.0)
+
+Per-key colour needs our own firmware: the factory build's VIA lighting channel
+holds one colour, effect and brightness for the whole pad. `firmware/aurora/` is a
+QMK keymap built from the upstream VIA keymap, flashed once (runbook:
+`firmware/README.md`). It:
+
+- sends **F13–F18** (built in: flashing resets VIA's stored keymap to the firmware's)
+  and keeps the knob as Mute / Volume;
+- drops all 26 animations for one effect, `per_key`, RGB-matrix **mode 2** (asserted
+  at build time): each key in its stored colour × its level × the pad brightness;
+- keeps six keys × (r, g, b, level) in QMK's EEPROM user datablock (24 bytes;
+  default white, full level), written only on save;
+- builds to 18,544 of 28,672 bytes (the factory VIA build: 23,974).
 
 ### VIA commands check-out may send
 
@@ -292,34 +307,39 @@ The reply echoes the command byte; `0xFF` first means "unhandled".
 | purpose | bytes |
 |---|---|
 | protocol version | `01` → `01 hi lo` |
-| get lighting value | `08 03 <id>` → `08 03 <id> <v…>` |
-| set lighting value | `07 03 <id> <v…>` |
-| save lighting to EEPROM | `09 03` |
+| get pad brightness / mode | `08 03 01` / `08 03 02` → value in byte 3 |
+| set pad brightness / mode | `07 03 01 v` / `07 03 02 v` (mode 0 = off, 2 = per_key) |
+| save brightness and mode | `09 03` |
+| get key n's light | `08 00 01 n` → `r g b level` in bytes 4–7 |
+| set key n's light | `07 00 01 n r g b level` |
+| save the six keys | `09 00 01` |
 
-Lighting ids on channel 3 (RGB matrix): `1` brightness, `2` effect, `3` speed,
-`4` colour (hue, sat). **Nothing else, ever** (`checkout/via.py` refuses it): `05`
-rewrites a key, `0A` resets EEPROM, `0B` jumps to the bootloader.
+Channel 0 is VIA's custom channel; only check-out's firmware answers value id 1
+(factory firmware answers `FF`, which check-out reports as "the pad's firmware has
+no per-key colour"). **Nothing else, ever** (`checkout/via.py` checks command,
+channel, value id and key number): `05` rewrites a key, `0A` resets EEPROM, `0B`
+jumps to the bootloader. Brightness is stored scaled to the 200 cap and read back
+that way (written 255 reads 200).
 
-### Effect numbers
+### Factory firmware effects (history)
 
-VIA's effect number is QMK's RGB-matrix mode number, **counting only the effects
-compiled in**, so the firmware's build decides it. Each effect in
-`bumpbar_pads.AURORA.effects` was watched on the pad (bench 2026-12-08, solid blue
-first, full brightness). The numbers follow upstream compile order:
+Before the flash, the factory build's effect numbers were watched on the pad
+(bench 2026-12-08, solid blue first, full brightness); they followed upstream
+compile order. Our firmware has none of them.
 
-| # | effect | confirmed |
+| # | effect | seen |
 |---|---|---|
 | 0 | off | — |
-| 1 | solid colour | yes (factory value read back) |
-| 4 | breathing | yes: all keys fade to black and back |
-| 9 | colour cycle (QMK cycle all) | yes: all six keys change colour together |
-| 14 | raindrops | yes: random keys switch colour one at a time |
-| 16 | hue breathing | yes: all keys drift blue ↔ purple |
-| 17 | hue wave | yes: the same drift, moving left to right |
-| 22 | light on press (solid reactive simple) | yes: dark; a pressed key lights, then fades |
+| 1 | solid colour | factory value read back |
+| 4 | breathing | all keys fade to black and back |
+| 9 | colour cycle (QMK cycle all) | all six keys change colour together |
+| 14 | raindrops | random keys switch colour one at a time |
+| 16 | hue breathing | all keys drift blue ↔ purple |
+| 17 | hue wave | the same drift, moving left to right |
+| 22 | light on press (solid reactive simple) | dark; a pressed key lights, then fades |
 
 ### Which node carries the keys
 
-Pending bench: with NKRO on, QMK sends ordinary keys on the interface-2
-"Keyboard" node rather than the boot keyboard. The service reads every grabbed
-node, so either works.
+With NKRO on, QMK sends ordinary keys on the interface-2 "Keyboard" node rather
+than the boot keyboard. The service reads every grabbed node, so either works.
+Bench on work, 2026-12-08: every press arrived once (no key fired twice).

@@ -392,9 +392,11 @@ down. **Never bind F13–F18 in Hyprland.**
   grabs the node it arrives on ("Consumer Control").
 - **Six keys, six actions, no shift.** Defaults: previous mode, next mode, cycle style /
   mode option, news alert on/off, open the last headline.
-- **Lights** (on/off, effect, brightness, colour, saturation, speed) are set on the bump
-  bar page. The page stores them in `bumpbar-aurora.json`; the service sends them to the
-  pad over VIA and saves them on the pad, so they hold with check-out stopped.
+- **Lights:** each key has its own colour and brightness, set in that key's editor on
+  the bump bar page, plus an On switch and a pad brightness for all six. The page stores
+  them in `bumpbar-aurora.json`; the service sends them to the pad over VIA and saves
+  them on the pad, so they hold with check-out stopped. Per-key colour needs
+  check-out's own firmware on the pad: [`firmware/README.md`](firmware/README.md).
 
 Setup: `deploy/install.sh --bumpbar aurora`, plus the same udev rule (it covers both
 pads). On dad and work chezmoi does all of it, including the rule.
