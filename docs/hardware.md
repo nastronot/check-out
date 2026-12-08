@@ -318,8 +318,9 @@ Channel 0 is VIA's custom channel; only check-out's firmware answers value id 1
 (factory firmware answers `FF`, which check-out reports as "the pad's firmware has
 no per-key colour"). **Nothing else, ever** (`checkout/via.py` checks command,
 channel, value id and key number): `05` rewrites a key, `0A` resets EEPROM, `0B`
-jumps to the bootloader. Brightness is stored scaled to the 200 cap and read back
-that way (written 255 reads 200).
+jumps to the bootloader. Brightness is stored scaled to the 200 cap (`v * 200 >> 8`)
+and a read scales it back (`stored * 255 // 200`): written 255 is stored as 199 and
+reads 253. `LightsSync` compares on the stored scale (`bumpbar._stored`).
 
 ### Factory firmware effects (history)
 

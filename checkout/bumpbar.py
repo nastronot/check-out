@@ -165,13 +165,30 @@ def _connect_via(kbd_path: str) -> Via:
     return Via(HidrawTransport(path))
 
 
-# The Aurora's firmware caps brightness at 200: VIA stores a written value v
-# as scale8(v, 200) and reads that back (QMK via.c).
+# The Aurora's firmware caps brightness at 200. QMK's via.c (AVR) stores a
+# written v as scale8(v, 200) = v * 200 >> 8 and answers a read with
+# stored * 255 // 200: 255 is stored as 199 and reads back as 253. check-out
+# compares on the stored scale.
 MAX_BRIGHTNESS = 200
 
 
-def _to_val(brightness: int) -> int:
-    return (brightness * (1 + MAX_BRIGHTNESS)) >> 8
+def _stored(brightness: int) -> int:
+    """What the pad stores when ``brightness`` (0-255) is written."""
+    return (brightness * MAX_BRIGHTNESS) >> 8
+
+
+def _from_read(read: int) -> int:
+    """The stored value behind a read (the read is stored * 255 // 200)."""
+    for s in range(MAX_BRIGHTNESS + 1):
+        if s * 255 // MAX_BRIGHTNESS >= read:
+            return s
+    return MAX_BRIGHTNESS
+
+
+def _label(stored: int) -> int:
+    """The 0-255 brightness that, written, stores ``stored`` (255 when none
+    does, e.g. the 200 left by an EEPROM reset)."""
+    return min(255, -(-stored * 256 // MAX_BRIGHTNESS))
 
 
 def _hex(r: int, g: int, b: int) -> str:
@@ -202,7 +219,7 @@ class LightsSync:
         self.via: Via | None = None
         # What the pad holds, as last read or written (None = not connected).
         self.effect: int | None = None
-        self.val: int | None = None              # brightness as the pad stores it
+        self.stored: int | None = None           # brightness as the pad stores it
         self.keys: list[tuple[int, int, int, int]] | None = None
         self.brightness: int | None = None       # the file's value it stands for
 
@@ -216,8 +233,9 @@ class LightsSync:
         except OSError as exc:
             self._fail(exc)
             return
-        self.effect, self.val, self.keys = master["effect"], master["brightness"], keys
-        self.brightness = min(255, round(self.val * 255 / MAX_BRIGHTNESS))
+        self.effect, self.keys = master["effect"], keys
+        self.stored = _from_read(master["brightness"])
+        self.brightness = _label(self.stored)
         self._report()
         self.apply(desired)
 
@@ -226,7 +244,7 @@ class LightsSync:
             return
         effect = self.pad.lights_on_effect if desired["on"] else 0
         set_effect = effect if effect != self.effect else None
-        set_bright = desired["brightness"] if _to_val(desired["brightness"]) != self.val else None
+        set_bright = desired["brightness"] if _stored(desired["brightness"]) != self.stored else None
         wanted = [(*_rgb(desired["keys"][b.id]["color"]), desired["keys"][b.id]["level"])
                   for b in self.pad.buttons]
         changed = [i for i, k in enumerate(wanted) if k != self.keys[i]]
@@ -246,7 +264,7 @@ class LightsSync:
         except OSError as exc:
             self._fail(exc)
             return
-        self.effect, self.val = effect, _to_val(desired["brightness"])
+        self.effect, self.stored = effect, _stored(desired["brightness"])
         self.brightness = desired["brightness"]
         self.keys = wanted
         _log(f"lights → on={desired['on']} brightness={desired['brightness']} "
@@ -271,7 +289,7 @@ class LightsSync:
         if self.via is not None:
             self.via.transport.close()
         self.via = None
-        self.effect = self.val = self.keys = self.brightness = None
+        self.effect = self.stored = self.keys = self.brightness = None
         self.status.update(lights=None)
 
 
