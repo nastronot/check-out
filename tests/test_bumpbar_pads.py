@@ -40,11 +40,28 @@ def test_aurora_default_map():
     assert all(a in ACTION_IDS for a in p.default_map["tap"].values())
 
 
-def test_aurora_effects_include_off_and_solid():
-    ids = [e.id for e in pads.get("aurora").effects]
-    assert 0 in ids and 1 in ids
-    assert all(0 <= i <= 255 for i in ids)
-    assert len(ids) == len(set(ids))
+def test_lights_on_effect():
+    assert pads.get("aurora").lights_on_effect == 2
+    assert pads.get("m4220").lights_on_effect is None
+    assert pads.get("aurora").has_lights and not pads.get("m4220").has_lights
+
+
+def test_info_has_no_effects():
+    info = pads.info(pads.get("aurora"))
+    assert info["has_lights"] is True and "effects" not in info
+
+
+def test_firmware_per_key_mode_matches_pad():
+    """check-out turns the lights on by sending this mode number; the firmware
+    asserts it at build time."""
+    import re
+    from pathlib import Path
+    h = (Path(__file__).resolve().parents[1] / "firmware" / "aurora" / "keymaps"
+         / "checkout" / "checkout_lights.h").read_text()
+    assert int(re.search(r"#define CHECKOUT_PER_KEY_MODE (\d+)", h).group(1)) \
+        == pads.get("aurora").lights_on_effect
+    assert int(re.search(r"#define CHECKOUT_KEY_LIGHT (0x[0-9a-fA-F]+)", h).group(1), 16) \
+        == __import__("checkout.via", fromlist=["via"]).KEY_LIGHT_ID
 
 
 def test_unknown_pad_raises():

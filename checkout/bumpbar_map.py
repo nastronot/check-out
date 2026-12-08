@@ -4,14 +4,15 @@
 Pure data + file I/O; no evdev import, so it loads on machines without a bar.
 The map has the pad's layers: the M4220 has ``tap`` and ``shift`` (after the
 grey key was tapped: a one-shot shift; the grey key is never in the map), the
-Aurora only ``tap``. A pad with lights may also carry ``lights``: its backlight
-settings, which the service sends to the pad.
+Aurora only ``tap``. A pad with lights may also carry ``lights`` (``validate_lights``):
+on, master brightness and each key's colour and level, which the service sends.
 """
 
 from __future__ import annotations
 
 import copy
 import json
+import re
 
 from checkout import bumpbar_pads
 from checkout.bumpbar_actions import ACTION_IDS
@@ -45,26 +46,50 @@ def default_map(pad: Pad | None = None) -> dict:
     return copy.deepcopy({k: dict(v) for k, v in _pad(pad).default_map.items()})
 
 
-LIGHT_KEYS = ("effect", "brightness", "hue", "sat", "speed")
 LIGHTS = "lights"
+LIGHT_KEYS = ("on", "brightness", "keys")
+KEY_LIGHT_KEYS = ("color", "level")
+_HEX = re.compile(r"#[0-9a-fA-F]{6}")
+
+
+def _byte(value, what: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 255:
+        raise MapError(f"{what} must be a whole number 0-255")
+    return value
 
 
 def validate_lights(data, pad: Pad) -> dict:
-    """The pad's backlight settings: exactly LIGHT_KEYS, each an int 0-255, and
-    ``effect`` one the pad offers. Raises MapError."""
+    """The pad's lights: ``on`` (bool), ``brightness`` (the pad-wide master,
+    0-255) and ``keys``: every button's ``color`` ("#rrggbb") and ``level``
+    (0-255). Exact keys everywhere. Raises MapError."""
     if not pad.has_lights:
         raise MapError(f"{pad.name} has no lights")
-    if not isinstance(data, dict):
-        raise MapError("lights must be an object")
-    if set(data) != set(LIGHT_KEYS):
+    if not isinstance(data, dict) or set(data) != set(LIGHT_KEYS):
         raise MapError(f"lights must have exactly {', '.join(LIGHT_KEYS)}")
-    for key in LIGHT_KEYS:
-        value = data[key]
-        if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 255:
-            raise MapError(f"lights {key} must be a whole number 0-255")
-    if data["effect"] not in {e.id for e in pad.effects}:
-        raise MapError(f"unknown effect {data['effect']}")
-    return {key: data[key] for key in LIGHT_KEYS}
+    if not isinstance(data["on"], bool):
+        raise MapError("lights on must be true or false")
+    keys = data["keys"]
+    ids = [b.id for b in pad.buttons]
+    if not isinstance(keys, dict) or set(keys) != set(ids):
+        raise MapError(f"lights keys must be exactly {', '.join(ids)}")
+    out_keys = {}
+    for bid in ids:
+        k = keys[bid]
+        if not isinstance(k, dict) or set(k) != set(KEY_LIGHT_KEYS):
+            raise MapError(f"lights {bid} must have exactly color, level")
+        if not isinstance(k["color"], str) or not _HEX.fullmatch(k["color"]):
+            raise MapError(f"lights {bid} color must be #rrggbb")
+        out_keys[bid] = {"color": k["color"].lower(),
+                         "level": _byte(k["level"], f"lights {bid} level")}
+    return {"on": data["on"], "brightness": _byte(data["brightness"], "lights brightness"),
+            "keys": out_keys}
+
+
+def default_lights(pad: Pad | None = None) -> dict:
+    """Lights on, brightness 200 (the firmware's maximum), every key white."""
+    pad = _pad(pad)
+    return {"on": True, "brightness": 200,
+            "keys": {b.id: {"color": "#ffffff", "level": 255} for b in pad.buttons}}
 
 
 def validate_map(data, pad: Pad | None = None) -> dict:

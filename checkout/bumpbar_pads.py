@@ -21,15 +21,6 @@ class Button:
 
 
 @dataclass(frozen=True)
-class Effect:
-    """A lighting effect: VIA's number for it on this pad, a label, and
-    whether the speed setting changes it."""
-    id: int
-    label: str
-    uses_speed: bool
-
-
-@dataclass(frozen=True)
 class Pad:
     id: str
     name: str
@@ -40,14 +31,14 @@ class Pad:
     device: str                          # default keyboard node
     map_file: str                        # default map path (config computes the same)
     skip_nodes: tuple[str, ...]          # input-name suffixes never grabbed
-    effects: tuple[Effect, ...]          # empty = no lights
+    lights_on_effect: int | None         # RGB-matrix mode = per-key lights on; None = no lights
     default_map: Mapping[str, Mapping[str, str]]
     cols: int                            # columns in the page's drawing
     knob: str | None                     # the drawing's label for a knob, or None
 
     @property
     def has_lights(self) -> bool:
-        return bool(self.effects)
+        return self.lights_on_effect is not None
 
 
 class PadError(ValueError):
@@ -108,7 +99,7 @@ M4220 = Pad(
     device="/dev/input/by-id/usb-Heng_Yu_Technology_M4220-event-kbd",
     map_file="./bumpbar.json",
     skip_nodes=(),
-    effects=(),
+    lights_on_effect=None,
     default_map={
         "tap": {
             "decrease": "brightness_down", "increase": "brightness_up",
@@ -144,19 +135,9 @@ AURORA = Pad(
     device="/dev/input/by-id/usb-momokai_Aurora-event-kbd",
     map_file="./bumpbar-aurora.json",
     skip_nodes=("Consumer Control",),
-    # VIA's effect number = QMK's RGB-matrix mode number, counting only the
-    # effects compiled in. Each one below was watched on the pad (bench
-    # 2026-12-08, blue, full brightness).
-    effects=(
-        Effect(0, "off", False),
-        Effect(1, "solid", False),
-        Effect(4, "breathing", True),
-        Effect(9, "colour cycle", True),
-        Effect(14, "raindrops", True),
-        Effect(16, "hue breathing", True),
-        Effect(17, "hue wave", True),
-        Effect(22, "light on press", True),
-    ),
+    # Per-key colour needs check-out's firmware (firmware/aurora): its only
+    # effect, per_key, is RGB-matrix mode 2 (asserted in the firmware build).
+    lights_on_effect=2,
     default_map={"tap": {
         "k1": "mode_prev", "k2": "mode_next", "k3": "mode_cycle",
         "k4": "mode_option", "k5": "news_toggle", "k6": "open_headline",
@@ -191,6 +172,4 @@ def info(pad: Pad) -> dict:
         "cols": pad.cols,
         "knob": pad.knob,
         "has_lights": pad.has_lights,
-        "effects": [{"id": e.id, "label": e.label, "uses_speed": e.uses_speed}
-                    for e in pad.effects],
     }

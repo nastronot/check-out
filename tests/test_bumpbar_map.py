@@ -107,7 +107,10 @@ from checkout import bumpbar_pads  # noqa: E402
 
 AURORA = bumpbar_pads.get("aurora")
 M4220 = bumpbar_pads.get("m4220")
-LIGHTS = {"effect": 1, "brightness": 255, "hue": 0, "sat": 0, "speed": 127}
+WHITE = {"color": "#ffffff", "level": 255}
+LIGHTS = {"on": True, "brightness": 200,
+          "keys": {f"k{i}": dict(WHITE) for i in range(1, 7)}}
+V112 = {"effect": 1, "brightness": 255, "hue": 0, "sat": 0, "speed": 127}   # v1.12 shape
 
 
 def test_aurora_map_rejects_shift_layer():
@@ -131,19 +134,44 @@ def test_lights_rejected_on_m4220():
         bm.validate_map({"lights": LIGHTS}, M4220)
 
 
-@pytest.mark.parametrize("patch", [
-    {"brightness": 256}, {"hue": -1}, {"speed": "fast"}, {"effect": True},
-    {"effect": 2}, {"extra": 1},
+def _with_key(key, **patch):
+    out = {**LIGHTS, "keys": {k: dict(v) for k, v in LIGHTS["keys"].items()}}
+    out["keys"][key].update(patch)
+    return out
+
+
+@pytest.mark.parametrize("bad", [
+    {**LIGHTS, "on": 1},
+    {**LIGHTS, "brightness": 256},
+    {**LIGHTS, "brightness": True},
+    {**LIGHTS, "extra": 1},
+    {k: v for k, v in LIGHTS.items() if k != "on"},
+    {**LIGHTS, "keys": {k: v for k, v in LIGHTS["keys"].items() if k != "k6"}},
+    {**LIGHTS, "keys": {**LIGHTS["keys"], "k7": WHITE}},
+    {**LIGHTS, "keys": []},
+    _with_key("k1", color="#fff"),
+    _with_key("k1", color="ffffff"),
+    _with_key("k1", color="#gggggg"),
+    _with_key("k1", level=-1),
+    _with_key("k1", level=False),
+    {**LIGHTS, "keys": {**LIGHTS["keys"], "k2": {"color": "#000000"}}},
+    {**LIGHTS, "keys": {**LIGHTS["keys"], "k2": {**WHITE, "x": 1}}},
+    V112,
 ])
-def test_lights_out_of_range(patch):
+def test_lights_rejected(bad):
     with pytest.raises(bm.MapError):
-        bm.validate_lights({**LIGHTS, **patch}, AURORA)
+        bm.validate_lights(bad, AURORA)
 
 
-def test_lights_missing_key():
-    partial = {k: v for k, v in LIGHTS.items() if k != "sat"}
-    with pytest.raises(bm.MapError):
-        bm.validate_lights(partial, AURORA)
+def test_lights_colour_is_lower_cased():
+    out = bm.validate_lights(_with_key("k3", color="#AbCdEf"), AURORA)
+    assert out["keys"]["k3"]["color"] == "#abcdef"
+
+
+def test_default_lights_are_complete_and_valid():
+    d = bm.default_lights(AURORA)
+    assert d == LIGHTS
+    assert bm.validate_lights(d, AURORA) == d
 
 
 def test_missing_lights_means_untouched(tmp_path):
@@ -169,7 +197,7 @@ def test_save_map_without_lights_keeps_stored_lights(tmp_path):
 
 
 # --- a stale lights block must not lock the key map (final review #1) ---------
-STALE = {**LIGHTS, "effect": 23}   # an effect id the pad no longer lists
+STALE = V112   # the v1.12 shape: lights an upgrade no longer reads
 
 
 def _write_stale(tmp_path):
@@ -182,7 +210,7 @@ def test_load_keeps_key_map_when_lights_are_stale(tmp_path):
     p = _write_stale(tmp_path)
     loaded, problem = bm.load_map_checked(p, AURORA)
     assert loaded["tap"]["k1"] == "none" and "lights" not in loaded
-    assert "unknown effect 23" in problem
+    assert problem.startswith("lights ignored:")
     assert bm.load_map(p, AURORA)["tap"]["k1"] == "none"
 
 
