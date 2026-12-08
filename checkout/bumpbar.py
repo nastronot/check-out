@@ -165,49 +165,102 @@ def _connect_via(kbd_path: str) -> Via:
     return Via(HidrawTransport(path))
 
 
-class LightsSync:
-    """Keeps a pad's backlight equal to the ``lights`` in its map file.
+# The Aurora's firmware caps brightness at 200: VIA stores a written value v
+# as scale8(v, 200) and reads that back (QMK via.c).
+MAX_BRIGHTNESS = 200
 
-    On connect it reads what the pad has; from then on any difference from
-    the file is sent (only the changed values) and saved to the pad's EEPROM,
-    so the pad keeps the look with check-out stopped. No ``lights`` in the
-    file = leave the pad alone. Any failure lands in ``lights_error`` and never
-    stops the keys; the next connect tries again."""
+
+def _to_val(brightness: int) -> int:
+    return (brightness * (1 + MAX_BRIGHTNESS)) >> 8
+
+
+def _hex(r: int, g: int, b: int) -> str:
+    return f"#{r:02x}{g:02x}{b:02x}"
+
+
+def _rgb(color: str) -> tuple[int, int, int]:
+    return int(color[1:3], 16), int(color[3:5], 16), int(color[5:7], 16)
+
+
+class LightsSync:
+    """Keeps a pad's lights equal to the ``lights`` in its map file.
+
+    On connect it reads what the pad has (master effect + brightness, and each
+    key's colour and level); from then on any difference from the file is sent
+    (only what changed) and saved on the pad, once for the master and once for
+    the keys, so the pad keeps the look with check-out stopped. "On" means the
+    pad runs the per-key effect (``Pad.lights_on_effect``); any other mode,
+    such as the solid colour left over from before a flash, counts as off. No
+    ``lights`` in the file = leave the pad alone. Any failure (including old
+    firmware without per-key colour) lands in ``lights_error`` and never stops
+    the keys; the next connect tries again."""
 
     def __init__(self, pad: Pad, status: StatusWriter, connect=None) -> None:
         self.pad = pad
         self.status = status
         self.connect = connect or _connect_via
         self.via: Via | None = None
-        self.on_pad: dict | None = None   # what the pad holds, as last read or set
+        # What the pad holds, as last read or written (None = not connected).
+        self.effect: int | None = None
+        self.val: int | None = None              # brightness as the pad stores it
+        self.keys: list[tuple[int, int, int, int]] | None = None
+        self.brightness: int | None = None       # the file's value it stands for
 
     def on_connect(self, kbd_path: str, desired: dict | None) -> None:
         if not self.pad.has_lights:
             return
         try:
             self.via = self.connect(kbd_path)
-            self.on_pad = self.via.get_lights()
+            master = self.via.get_master()
+            keys = [self.via.get_key(i) for i in range(len(self.pad.buttons))]
         except OSError as exc:
             self._fail(exc)
             return
-        self.status.update(lights=dict(self.on_pad), lights_error=None)
+        self.effect, self.val, self.keys = master["effect"], master["brightness"], keys
+        self.brightness = min(255, round(self.val * 255 / MAX_BRIGHTNESS))
+        self._report()
         self.apply(desired)
 
     def apply(self, desired: dict | None) -> None:
-        if self.via is None or self.on_pad is None or not desired:
+        if self.via is None or self.keys is None or not desired:
             return
-        changes = {k: v for k, v in desired.items() if self.on_pad.get(k) != v}
-        if not changes:
+        effect = self.pad.lights_on_effect if desired["on"] else 0
+        set_effect = effect if effect != self.effect else None
+        set_bright = desired["brightness"] if _to_val(desired["brightness"]) != self.val else None
+        wanted = [(*_rgb(desired["keys"][b.id]["color"]), desired["keys"][b.id]["level"])
+                  for b in self.pad.buttons]
+        changed = [i for i, k in enumerate(wanted) if k != self.keys[i]]
+        if set_effect is None and set_bright is None and not changed:
+            if self.brightness != desired["brightness"]:   # same on the pad, new label
+                self.brightness = desired["brightness"]
+                self._report()
             return
         try:
-            self.via.set_lights(changes)
-            self.via.save_lights()
+            if set_effect is not None or set_bright is not None:
+                self.via.set_master(effect=set_effect, brightness=set_bright)
+                self.via.save_master()
+            for i in changed:
+                self.via.set_key(i, *wanted[i])
+            if changed:
+                self.via.save_keys()
         except OSError as exc:
             self._fail(exc)
             return
-        self.on_pad = {**self.on_pad, **changes}
-        _log(f"lights → {changes}")
-        self.status.update(lights=dict(self.on_pad), lights_error=None)
+        self.effect, self.val = effect, _to_val(desired["brightness"])
+        self.brightness = desired["brightness"]
+        self.keys = wanted
+        _log(f"lights → on={desired['on']} brightness={desired['brightness']} "
+             f"keys={[self.pad.buttons[i].id for i in changed]}")
+        self._report()
+
+    def _report(self) -> None:
+        lights = {
+            "on": self.effect == self.pad.lights_on_effect,
+            "brightness": self.brightness,
+            "keys": {b.id: {"color": _hex(*self.keys[i][:3]), "level": self.keys[i][3]}
+                     for i, b in enumerate(self.pad.buttons)},
+        }
+        self.status.update(lights=lights, lights_error=None)
 
     def _fail(self, exc: OSError) -> None:
         _log(f"lights: {exc}")
@@ -218,7 +271,7 @@ class LightsSync:
         if self.via is not None:
             self.via.transport.close()
         self.via = None
-        self.on_pad = None
+        self.effect = self.val = self.keys = self.brightness = None
         self.status.update(lights=None)
 
 

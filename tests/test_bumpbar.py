@@ -392,30 +392,60 @@ def test_unknown_pad_idles_with_error(tmp_path, monkeypatch):
     assert sleeps == [bb.RETRY_S, bb.RETRY_S]
 
 
-# --- lights (v1.12.0) --------------------------------------------------------
-from checkout.via import ViaError  # noqa: E402
+# --- lights (per-key colour, v1.13.0) ---------------------------------------
+from checkout.via import NoKeyLights, ViaError  # noqa: E402
 
-FACTORY = {"effect": 1, "brightness": 255, "hue": 0, "sat": 0, "speed": 127}
+WHITE = (255, 255, 255, 255)
+
+
+def _lights(on=True, brightness=255, **keys):
+    out = {"on": on, "brightness": brightness,
+           "keys": {f"k{i}": {"color": "#ffffff", "level": 255} for i in range(1, 7)}}
+    for k, v in keys.items():
+        out["keys"][k] = v
+    return out
 
 
 class FakeVia:
-    def __init__(self, values=None, fail_set=False):
-        self.values = dict(values or FACTORY)
-        self.sets, self.saves, self.fail_set = [], 0, fail_set
+    """The check-out firmware as LightsSync sees it. Brightness is stored as
+    QMK does: scaled to the 200 maximum, and read back scaled."""
+
+    def __init__(self, effect=2, val=200, keys=None, fail_set=False, old_firmware=False):
+        self.effect, self.val = effect, val
+        self.keys = list(keys or [WHITE] * 6)
+        self.calls = []
+        self.fail_set, self.old_firmware = fail_set, old_firmware
         self.transport = self
         self.closed = False
 
-    def get_lights(self):
-        return dict(self.values)
+    def get_master(self):
+        return {"effect": self.effect, "brightness": self.val}
 
-    def set_lights(self, changes):
+    def set_master(self, effect=None, brightness=None):
         if self.fail_set:
             raise ViaError("no reply from the pad")
-        self.sets.append(dict(changes))
-        self.values.update(changes)
+        self.calls.append(("master", effect, brightness))
+        if effect is not None:
+            self.effect = effect
+        if brightness is not None:
+            self.val = (brightness * 201) >> 8
 
-    def save_lights(self):
-        self.saves += 1
+    def save_master(self):
+        self.calls.append(("save_master",))
+
+    def get_key(self, n):
+        if self.old_firmware:
+            raise NoKeyLights("the pad's firmware has no per-key colour")
+        return self.keys[n]
+
+    def set_key(self, n, r, g, b, level):
+        if self.fail_set:
+            raise ViaError("no reply from the pad")
+        self.calls.append(("key", n, r, g, b, level))
+        self.keys[n] = (r, g, b, level)
+
+    def save_keys(self):
+        self.calls.append(("save_keys",))
 
     def close(self):
         self.closed = True
@@ -437,24 +467,73 @@ def _st(tmp_path):
 
 def test_lights_sync_noop_without_lights_pad(tmp_path):
     sync, _, calls = _sync(tmp_path, pad=bumpbar_pads.get("m4220"), via=FakeVia())
-    sync.on_connect("/dev/kbd", {**FACTORY, "brightness": 0})
-    sync.apply({**FACTORY, "brightness": 0})
+    sync.on_connect("/dev/kbd", _lights(brightness=0))
+    sync.apply(_lights(brightness=0))
     assert calls == []
 
 
-def test_on_connect_applies_and_saves_when_different(tmp_path):
-    via = FakeVia()
+def test_on_connect_reads_master_and_keys_into_status(tmp_path):
+    via = FakeVia(keys=[(255, 0, 0, 128)] + [WHITE] * 5)
     sync, _, _ = _sync(tmp_path, via=via)
-    sync.on_connect("/dev/kbd", {**FACTORY, "brightness": 0})
-    assert via.sets == [{"brightness": 0}] and via.saves == 1
-    assert _st(tmp_path)["lights"]["brightness"] == 0
+    sync.on_connect("/dev/kbd", None)
+    st = _st(tmp_path)["lights"]
+    assert st["on"] is True and st["brightness"] == 255
+    assert st["keys"]["k1"] == {"color": "#ff0000", "level": 128}
+    assert st["keys"]["k6"] == {"color": "#ffffff", "level": 255}
+    assert via.calls == []
 
 
-def test_on_connect_equal_values_no_save(tmp_path):
+def test_on_means_the_per_key_mode(tmp_path):
+    """After a flash the stored mode may still be 1 (solid): that is not on."""
+    via = FakeVia(effect=1)
+    sync, _, _ = _sync(tmp_path, via=via)
+    sync.on_connect("/dev/kbd", _lights())
+    assert via.calls == [("master", 2, None), ("save_master",)]
+
+
+def test_off_sends_effect_zero(tmp_path):
     via = FakeVia()
     sync, _, _ = _sync(tmp_path, via=via)
-    sync.on_connect("/dev/kbd", dict(FACTORY))
-    assert via.sets == [] and via.saves == 0
+    sync.on_connect("/dev/kbd", _lights(on=False))
+    assert via.calls == [("master", 0, None), ("save_master",)]
+
+
+def test_changed_keys_only_then_one_save(tmp_path):
+    via = FakeVia()
+    sync, _, _ = _sync(tmp_path, via=via)
+    sync.on_connect("/dev/kbd", None)
+    want = _lights(k2={"color": "#00ff80", "level": 10}, k5={"color": "#ffffff", "level": 0})
+    for _ in range(3):
+        sync.apply(want)
+    assert via.calls == [("key", 1, 0, 255, 128, 10), ("key", 4, 255, 255, 255, 0), ("save_keys",)]
+    assert _st(tmp_path)["lights"]["keys"]["k2"] == {"color": "#00ff80", "level": 10}
+
+
+def test_brightness_change_saves_master_once(tmp_path):
+    via = FakeVia()
+    sync, _, _ = _sync(tmp_path, via=via)
+    sync.on_connect("/dev/kbd", None)
+    for _ in range(3):
+        sync.apply(_lights(brightness=100))
+    assert via.calls == [("master", None, 100), ("save_master",)]
+
+
+def test_scaled_brightness_read_back_is_not_a_change(tmp_path):
+    """The pad stores 255 as 200 and reads 200 back: a reconnect must not rewrite it."""
+    via = FakeVia()
+    sync, _, _ = _sync(tmp_path, via=via)
+    sync.on_connect("/dev/kbd", _lights(brightness=255))
+    sync.on_disconnect()
+    sync.on_connect("/dev/kbd", _lights(brightness=255))
+    sync.apply(_lights(brightness=255))
+    assert via.calls == []
+
+
+def test_equal_lights_send_nothing(tmp_path):
+    via = FakeVia()
+    sync, _, _ = _sync(tmp_path, via=via)
+    sync.on_connect("/dev/kbd", _lights())
+    assert via.calls == []
 
 
 def test_missing_desired_touches_nothing(tmp_path):
@@ -462,31 +541,30 @@ def test_missing_desired_touches_nothing(tmp_path):
     sync, _, _ = _sync(tmp_path, via=via)
     sync.on_connect("/dev/kbd", None)
     sync.apply(None)
-    assert via.sets == [] and via.saves == 0
-    assert _st(tmp_path)["lights"] == FACTORY
+    assert via.calls == []
 
 
-def test_lights_sync_applies_latest_only_once(tmp_path):
-    via = FakeVia()
+def test_old_firmware_reports_and_keys_go_on(tmp_path):
+    via = FakeVia(old_firmware=True)
     sync, _, _ = _sync(tmp_path, via=via)
-    sync.on_connect("/dev/kbd", None)
-    want = {**FACTORY, "hue": 40, "sat": 255}
-    for _ in range(3):
-        sync.apply(want)
-    assert via.sets == [{"hue": 40, "sat": 255}] and via.saves == 1
+    sync.on_connect("/dev/kbd", _lights(brightness=0))
+    assert "firmware has no per-key colour" in _st(tmp_path)["lights_error"]
+    assert via.calls == [] and via.closed
+    sync.apply(_lights(brightness=0))        # nothing to send to: no crash
+    assert via.calls == []
 
 
 def test_lights_sync_survives_transport_error(tmp_path):
     bad = FakeVia(fail_set=True)
-    sync, _, calls = _sync(tmp_path, via=bad)
-    sync.on_connect("/dev/kbd", {**FACTORY, "brightness": 0})       # must not raise
+    sync, _, _ = _sync(tmp_path, via=bad)
+    sync.on_connect("/dev/kbd", _lights(brightness=0))       # must not raise
     assert "no reply" in _st(tmp_path)["lights_error"]
     assert bad.closed
     good = FakeVia()
     sync.connect = lambda path: good
     sync.on_disconnect()
-    sync.on_connect("/dev/kbd", {**FACTORY, "brightness": 0})
-    assert good.sets == [{"brightness": 0}]
+    sync.on_connect("/dev/kbd", _lights(brightness=0))
+    assert good.calls == [("master", None, 0), ("save_master",)]
     assert _st(tmp_path)["lights_error"] is None
 
 
@@ -506,8 +584,8 @@ def test_lights_sync_reports_open_error(tmp_path):
 
 def test_watcher_keeps_keys_when_lights_stale(tmp_path):
     p = tmp_path / "m.json"
-    p.write_text(json.dumps({"tap": {"k1": "none"}, "lights": {**FACTORY, "effect": 23}}))
+    p.write_text(json.dumps({"tap": {"k1": "none"}, "lights": {"effect": 23}}))
     w = bb.MapWatcher(str(p), AURORA)
     cur = w.current()
     assert cur["tap"]["k1"] == "none" and "lights" not in cur
-    assert "unknown effect 23" in w.error
+    assert w.error.startswith("lights ignored:")
