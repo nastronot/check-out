@@ -86,9 +86,9 @@ def validate_lights(data, pad: Pad) -> dict:
 
 
 def default_lights(pad: Pad | None = None) -> dict:
-    """Lights on, brightness 200 (the firmware's maximum), every key white."""
+    """Lights on, full brightness (the pad caps it at 200 itself), every key white."""
     pad = _pad(pad)
-    return {"on": True, "brightness": 200,
+    return {"on": True, "brightness": 255,
             "keys": {b.id: {"color": "#ffffff", "level": 255} for b in pad.buttons}}
 
 

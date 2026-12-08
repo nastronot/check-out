@@ -20,19 +20,18 @@ export interface BumpButton {
 /** The key map: one entry per layer the pad has (the Aurora has only `tap`). */
 export type BumpMap = Partial<Record<Layer, Record<string, string>>>;
 
-export interface BumpEffect {
-  id: number;
-  label: string;
-  uses_speed: boolean;
+/** One key's light: a colour and its own level (0-255). */
+export interface KeyLight {
+  color: string; // #rrggbb
+  level: number;
 }
 
-/** The pad's backlight, each 0-255; effect 0 is off. */
+/** The pad's lights: on/off and a master brightness (0-255) for the whole pad,
+ *  and every key's colour and level. A key shows at colour × level × brightness. */
 export interface BumpLights {
-  effect: number;
+  on: boolean;
   brightness: number;
-  hue: number;
-  sat: number;
-  speed: number;
+  keys: Record<string, KeyLight>;
 }
 
 /** The machine's pad (CHECKOUT_BUMPBAR): its keys, layers and what it can do. */
@@ -45,7 +44,6 @@ export interface BumpPad {
   cols: number;
   knob: string | null;
   has_lights: boolean;
-  effects: BumpEffect[];
 }
 
 export interface BumpPress {
@@ -131,28 +129,29 @@ export function keyTip(pad: BumpPad, map: BumpMap, actions: BumpAction[], id: st
   return `${tap}  ·  shift: ${actionLabel(actions, map.shift?.[id] ?? '')}`;
 }
 
-export const OFF_EFFECT = 0;
-
-export function lightsOn(l: BumpLights | null): boolean {
-  return !!l && l.effect !== OFF_EFFECT;
+/** What a pad with lights starts as: on at full brightness (255; the pad caps
+ *  it at 200 itself), every key white at full level (the firmware's default). */
+export function defaultLights(pad: BumpPad): BumpLights {
+  const keys: Record<string, KeyLight> = {};
+  for (const b of pad.buttons) keys[b.id] = { color: '#ffffff', level: 255 };
+  return { on: true, brightness: 255, keys };
 }
 
-export function withLights(l: BumpLights, patch: Partial<BumpLights>): BumpLights {
+export function withKey(l: BumpLights, id: string, patch: Partial<KeyLight>): BumpLights {
+  return { ...l, keys: { ...l.keys, [id]: { ...l.keys[id], ...patch } } };
+}
+
+export function withMaster(l: BumpLights, patch: { on?: boolean; brightness?: number }): BumpLights {
   return { ...l, ...patch };
 }
 
-/** The lights' colour as CSS. QMK scales hue and saturation to 0-255; with no
- *  saturation the LEDs are white, so lightness runs 100% (white) to 50%. */
-export function hueCss(l: BumpLights): string {
-  const h = Math.round((l.hue * 360) / 256);
-  const s = Math.round((l.sat * 100) / 255);
-  return `hsl(${h} ${s}% ${100 - Math.round(s / 2)}%)`;
-}
-
-/** Lights whose effect the pad lists; an unlisted one (the pad's own value
- *  before the bench, or after a firmware change) becomes solid, so saving it
- *  back is never refused. Off (0) is always listed. */
-export function knownEffect(pad: BumpPad, l: BumpLights): BumpLights {
-  if (l.effect === OFF_EFFECT || pad.effects.some((x) => x.id === l.effect)) return l;
-  return { ...l, effect: 1 };
+/** A key's light for the drawing: its colour, with opacity standing for
+ *  level × brightness (the page is dark, so fading to transparent reads like
+ *  dimming). Null when the lights are off or the key is unknown. */
+export function keyCss(l: BumpLights | null, id: string): string | null {
+  const k = l?.on ? l.keys[id] : undefined;
+  if (!l || !k) return null;
+  const n = (i: number) => parseInt(k.color.slice(i, i + 2), 16);
+  const a = Math.round(((k.level / 255) * l.brightness) / 255 * 100) / 100;
+  return `rgb(${n(1)} ${n(3)} ${n(5)} / ${a})`;
 }

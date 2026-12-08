@@ -7,11 +7,11 @@ import {
   isNewPress,
   routeFromHash,
   showBumpbarNav,
-  hueCss,
+  defaultLights,
+  keyCss,
   keyTip,
-  knownEffect,
-  lightsOn,
-  withLights,
+  withKey,
+  withMaster,
   type BumpAction,
   type BumpLights,
   type BumpPad,
@@ -93,7 +93,6 @@ const m4220: BumpPad = {
   cols: 2,
   knob: null,
   has_lights: false,
-  effects: [],
 };
 
 const aurora: BumpPad = {
@@ -102,17 +101,20 @@ const aurora: BumpPad = {
   name: 'momokai Aurora',
   layers: ['tap'],
   shift: null,
-  buttons: [{ id: 'k1', legend: 'F13', color: 'dark' }],
+  buttons: [
+    { id: 'k1', legend: 'F13', color: 'dark' },
+    { id: 'k2', legend: 'F14', color: 'dark' },
+  ],
   cols: 3,
   knob: 'volume · push mute (desktop)',
   has_lights: true,
-  effects: [
-    { id: 0, label: 'off', uses_speed: false },
-    { id: 1, label: 'solid', uses_speed: false },
-  ],
 };
 
-const L: BumpLights = { effect: 1, brightness: 255, hue: 0, sat: 0, speed: 127 };
+const L: BumpLights = {
+  on: true,
+  brightness: 255,
+  keys: { k1: { color: '#ff8000', level: 255 }, k2: { color: '#ffffff', level: 51 } },
+};
 
 describe('keyTip', () => {
   it('shows only the tap action on a pad without shift', () => {
@@ -127,42 +129,43 @@ describe('keyTip', () => {
   });
 });
 
-describe('lightsOn', () => {
-  it('is off for effect 0 or no lights', () => {
-    expect(lightsOn({ ...L, effect: 0 })).toBe(false);
-    expect(lightsOn(null)).toBe(false);
-  });
-  it('is on for any other effect', () => {
-    expect(lightsOn(L)).toBe(true);
-  });
-});
-
-describe('withLights', () => {
-  it('returns a new object with the patch applied', () => {
-    const next = withLights(L, { brightness: 10 });
-    expect(next).toEqual({ ...L, brightness: 10 });
-    expect(next).not.toBe(L);
-    expect(L.brightness).toBe(255);
+describe('defaultLights', () => {
+  it('is on at full brightness with every key white at full level', () => {
+    expect(defaultLights(aurora)).toEqual({
+      on: true,
+      brightness: 255,
+      keys: { k1: { color: '#ffffff', level: 255 }, k2: { color: '#ffffff', level: 255 } },
+    });
   });
 });
 
-describe('hueCss', () => {
-  it('is white at saturation 0', () => {
-    expect(hueCss(L)).toBe('hsl(0 0% 100%)');
-  });
-  it('scales hue and saturation from 0-255', () => {
-    expect(hueCss({ ...L, hue: 128, sat: 255 })).toBe('hsl(180 100% 50%)');
+describe('withKey', () => {
+  it('changes one key and leaves the input alone', () => {
+    const next = withKey(L, 'k2', { color: '#00ff00' });
+    expect(next.keys.k2).toEqual({ color: '#00ff00', level: 51 });
+    expect(next.keys.k1).toEqual(L.keys.k1);
+    expect(L.keys.k2.color).toBe('#ffffff');
   });
 });
 
-describe('knownEffect', () => {
-  // The pad may hold an effect the list does not name (before the bench, or
-  // after a firmware change): saving it back would be refused.
-  it('turns an unlisted effect into solid', () => {
-    expect(knownEffect(aurora, { ...L, effect: 23 })).toEqual({ ...L, effect: 1 });
+describe('withMaster', () => {
+  it('changes on or brightness only', () => {
+    expect(withMaster(L, { on: false })).toEqual({ ...L, on: false });
+    expect(withMaster(L, { brightness: 10 }).keys).toBe(L.keys);
   });
-  it('keeps a listed effect and off', () => {
-    expect(knownEffect(aurora, L)).toBe(L);
-    expect(knownEffect(aurora, { ...L, effect: 0 }).effect).toBe(0);
+});
+
+describe('keyCss', () => {
+  it('is the colour at full strength when level and brightness are full', () => {
+    expect(keyCss(L, 'k1')).toBe('rgb(255 128 0 / 1)');
+  });
+  it('fades with the key level and the master brightness', () => {
+    expect(keyCss(L, 'k2')).toBe('rgb(255 255 255 / 0.2)');
+    expect(keyCss({ ...L, brightness: 51 }, 'k1')).toBe('rgb(255 128 0 / 0.2)');
+  });
+  it('is null when off or unknown', () => {
+    expect(keyCss({ ...L, on: false }, 'k1')).toBeNull();
+    expect(keyCss(null, 'k1')).toBeNull();
+    expect(keyCss(L, 'k9')).toBeNull();
   });
 });

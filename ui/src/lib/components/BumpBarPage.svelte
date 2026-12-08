@@ -3,15 +3,14 @@
   import { getBumpbar, putBumpbarLights, putBumpbarMap, resetBumpbarMap } from '../api';
   import {
     actionLabel,
+    defaultLights,
     groupActions,
-    hueCss,
     isFlashing,
     isNewPress,
+    keyCss,
     keyTip,
-    knownEffect,
-    lightsOn,
-    OFF_EFFECT,
-    withLights,
+    withKey,
+    withMaster,
     type BumpBar,
     type BumpButton,
     type BumpLights,
@@ -93,15 +92,12 @@
 
   const resetMap = () => void store(resetBumpbarMap);
 
-  // --- lights (a pad that has them: the Aurora) ------------------------------
+  // --- lights (a pad that has them: the Aurora with check-out's firmware) ------
   // What the page shows: the stored lights, else what the pad reports, else
-  // the factory look. Every control commits on release (one save per drag).
-  const FACTORY_LIGHTS: BumpLights = { effect: 1, brightness: 200, hue: 0, sat: 0, speed: 127 };
-  let lastEffect = 1;
-
-  async function setLights(patch: Partial<BumpLights>): Promise<void> {
+  // the firmware's default. Every control commits on release (one save per drag)
+  // and always sends the complete lights, so the first edit stores a valid block.
+  async function setLights(next: BumpLights): Promise<void> {
     if (!data) return;
-    const next = withLights(shown, patch);
     data = { ...data, lights: next };
     mapGen += 1;
     try {
@@ -116,12 +112,20 @@
   }
 
   function num(e: Event): number {
-    return Number((e.currentTarget as HTMLInputElement | HTMLSelectElement).value);
+    return Number((e.currentTarget as HTMLInputElement).value);
+  }
+
+  function text(e: Event): string {
+    return (e.currentTarget as HTMLInputElement).value;
   }
 
   function toggleLights(e: Event): void {
-    const on = (e.currentTarget as HTMLInputElement).checked;
-    void setLights({ effect: on ? lastEffect : OFF_EFFECT });
+    if (!shown) return;
+    void setLights(withMaster(shown, { on: (e.currentTarget as HTMLInputElement).checked }));
+  }
+
+  function setKeyLight(id: string, patch: { color?: string; level?: number }): void {
+    if (shown) void setLights(withKey(shown, id, patch));
   }
 
   function legendOf(b: BumpButton | undefined | null): string {
@@ -159,12 +163,8 @@
   $: current = pad?.buttons.find((b) => b.id === selected) ?? null;
   $: isShift = !!pad && pad.shift !== null && selected === pad.shift;
   $: oneLayer = (pad?.layers.length ?? 0) === 1;
-  $: shown = pad
-    ? knownEffect(pad, data?.lights ?? status?.lights ?? FACTORY_LIGHTS)
-    : FACTORY_LIGHTS;
-  $: if (shown.effect !== OFF_EFFECT) lastEffect = shown.effect;
-  $: litEffects = pad?.effects.filter((x) => x.id !== OFF_EFFECT) ?? [];
-  $: usesSpeed = !!pad?.effects.find((x) => x.id === shown.effect)?.uses_speed;
+  $: shown = pad?.has_lights ? (data?.lights ?? status?.lights ?? defaultLights(pad)) : null;
+  $: currentLight = shown && current ? shown.keys[current.id] : null;
   $: connected = !!data?.alive && !!status?.connected;
   $: errorText = saveError || data?.map_error || status?.error || status?.lights_error || '';
   $: barState = !data
@@ -200,6 +200,8 @@
           {#each pad.buttons as b (b.id)}
             <button
               class="key key--{b.color}"
+              class:key--lit={!!keyCss(shown, b.id)}
+              style:--glow={keyCss(shown, b.id)}
               class:key--hit={hit === b.id || (b.id === pad.shift && shiftArmed)}
               aria-pressed={selected === b.id}
               aria-label={legendOf(b)}
@@ -281,86 +283,58 @@
         {/each}
       {/if}
 
-      {#if pad.has_lights}
-        <!-- The pad's backlight. The switch governs the whole group, so it
-             sits in the head; each control saves when released. -->
+      {#if shown && currentLight}
+        <!-- This key's own light: its colour and level (scaled by the pad's
+             brightness below). Saves when released. -->
+        <div class="ctl-row keylight">
+          <label class="ctl-row__name" for="key-colour">Colour</label>
+          <input
+            id="key-colour"
+            type="color"
+            value={currentLight.color}
+            on:change={(e) => current && setKeyLight(current.id, { color: text(e) })}
+          />
+        </div>
+        <div class="field keylight">
+          <span class="field__label">Key brightness <span class="readout">{Math.round((currentLight.level * 100) / 255)}%</span></span>
+          <input
+            class="phosphor-slider"
+            type="range"
+            min="0"
+            max="255"
+            aria-label="key brightness"
+            value={currentLight.level}
+            on:change={(e) => current && setKeyLight(current.id, { level: num(e) })}
+          />
+        </div>
+      {/if}
+
+      {#if shown}
+        <!-- The whole pad: the switch governs the group, so it sits in the head;
+             the brightness scales every key at once. -->
         <div class="group lights">
           <div class="group__head">
             <span class="group__title">Lights</span>
             <span class="group__aside">
               <label class="switch">
-                <input type="checkbox" checked={lightsOn(shown)} on:change={toggleLights} />
+                <input type="checkbox" checked={shown.on} on:change={toggleLights} />
                 <span class="switch__track"></span>
                 <span class="switch__label">On</span>
               </label>
             </span>
           </div>
-          {#if lightsOn(shown)}
-            <div class="ctl-row">
-              <label class="ctl-row__name" for="light-effect">Effect</label>
-              <select
-                id="light-effect"
-                value={shown.effect}
-                on:change={(e) => void setLights({ effect: num(e) })}
-              >
-                {#each litEffects as fx (fx.id)}
-                  <option value={fx.id}>{fx.label}</option>
-                {/each}
-              </select>
-            </div>
-            <div class="field">
-              <span class="field__label">Brightness <span class="readout">{shown.brightness}</span></span>
-              <input
-                class="phosphor-slider"
-                type="range"
-                min="0"
-                max="255"
-                aria-label="lights brightness"
-                value={shown.brightness}
-                on:change={(e) => void setLights({ brightness: num(e) })}
-              />
-            </div>
-            <div class="field">
-              <span class="field__label">
-                Colour <span class="lights__swatch" style="background: {hueCss(shown)}"></span>
-              </span>
-              <input
-                class="phosphor-slider lights__hue"
-                type="range"
-                min="0"
-                max="255"
-                aria-label="lights hue"
-                value={shown.hue}
-                on:change={(e) => void setLights({ hue: num(e) })}
-              />
-            </div>
-            <div class="field">
-              <span class="field__label">Saturation <span class="readout">{shown.sat === 0 ? 'white' : shown.sat}</span></span>
-              <input
-                class="phosphor-slider"
-                type="range"
-                min="0"
-                max="255"
-                aria-label="lights saturation (0 = white)"
-                value={shown.sat}
-                on:change={(e) => void setLights({ sat: num(e) })}
-              />
-            </div>
-            {#if usesSpeed}
-              <div class="field">
-                <span class="field__label">Speed <span class="readout">{shown.speed}</span></span>
-                <input
-                  class="phosphor-slider"
-                  type="range"
-                  min="0"
-                  max="255"
-                  aria-label="lights speed"
-                  value={shown.speed}
-                  on:change={(e) => void setLights({ speed: num(e) })}
-                />
-              </div>
-            {/if}
-          {/if}
+          <div class="field">
+            <span class="field__label">Pad brightness <span class="readout">{Math.round((shown.brightness * 100) / 255)}%</span></span>
+            <input
+              class="phosphor-slider"
+              type="range"
+              min="0"
+              max="255"
+              aria-label="pad brightness"
+              value={shown.brightness}
+              on:change={(e) => shown && void setLights(withMaster(shown, { brightness: num(e) }))}
+            />
+          </div>
           {#if !data.lights}
             <span class="field__hint">Showing what the pad has; a change here is saved to the pad.</span>
           {/if}
@@ -392,7 +366,7 @@
             aria-pressed={selected === b.id}
             on:click={() => (selected = b.id)}
           >
-            <span class="map__key"><span class="swatch key--{b.color}"></span>{legendOf(b)}</span>
+            <span class="map__key"><span class="swatch key--{b.color}" style:background={keyCss(shown, b.id)}></span>{legendOf(b)}</span>
             {#if pad?.shift !== null && b.id === pad?.shift}
               <span class="map__none">one-shot shift</span>
               <span></span>
@@ -547,6 +521,20 @@
     outline-offset: 4px;
   }
 
+  /* A key lit by the pad's lights: its cap takes the light's colour and glows
+     (--glow carries level x brightness as opacity, from keyCss). */
+  .key--lit {
+    background:
+      linear-gradient(180deg, rgba(255, 255, 255, 0.34), rgba(255, 255, 255, 0) 42%),
+      linear-gradient(var(--glow), var(--glow)),
+      linear-gradient(180deg, var(--cap), color-mix(in srgb, var(--cap) 82%, black));
+    box-shadow:
+      0 0 0 2px rgba(40, 42, 44, 0.55),
+      inset 0 1px 0 rgba(255, 255, 255, 0.55),
+      inset 0 -3px 0 color-mix(in srgb, var(--cap) 70%, black),
+      0 0 14px 2px var(--glow);
+  }
+
   /* A press on the REAL bar pushes the drawn key in for FLASH_MS. */
   .key--hit {
     transform: translateY(2px);
@@ -625,19 +613,22 @@
     width: 100%;
   }
 
-  .lights__swatch {
-    display: inline-block;
-    width: 14px;
-    height: 10px;
-    margin-left: 6px;
-    border-radius: 2px;
-    vertical-align: middle;
-    box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.5);
+  .ctl-row.keylight {
+    margin-top: 14px;
   }
 
-  .lights__hue {
-    background: linear-gradient(90deg, red, yellow, lime, cyan, blue, magenta, red);
+  .keylight input[type='range'] {
+    width: 100%;
+  }
+
+  .keylight input[type='color'] {
+    width: 56px;
+    height: 24px;
+    padding: 0;
+    border: 1px solid var(--line, #333);
     border-radius: 4px;
+    background: none;
+    cursor: pointer;
   }
 
   /* --- the key map --------------------------------------------------------- */

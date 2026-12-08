@@ -108,7 +108,7 @@ from checkout import bumpbar_pads  # noqa: E402
 AURORA = bumpbar_pads.get("aurora")
 M4220 = bumpbar_pads.get("m4220")
 WHITE = {"color": "#ffffff", "level": 255}
-LIGHTS = {"on": True, "brightness": 200,
+LIGHTS = {"on": True, "brightness": 255,
           "keys": {f"k{i}": dict(WHITE) for i in range(1, 7)}}
 V112 = {"effect": 1, "brightness": 255, "hue": 0, "sat": 0, "speed": 127}   # v1.12 shape
 
