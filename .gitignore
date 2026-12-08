@@ -28,3 +28,7 @@ env/
 *.log
 devices.json
 .remember/
+
+# check-out firmware build output; per-pad bump bar maps
+firmware/build/
+bumpbar-*.json
