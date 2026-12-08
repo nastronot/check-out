@@ -145,13 +145,13 @@ AURORA = Pad(
     map_file="./bumpbar-aurora.json",
     skip_nodes=("Consumer Control",),
     # VIA's effect number = QMK's RGB-matrix mode number, counting only the
-    # effects compiled in. PROVISIONAL: upstream compile order; the bench
-    # (plan Task 0) confirms each on the pad.
+    # effects compiled in. Each one below was watched on the pad (bench
+    # 2026-12-08, blue, full brightness).
     effects=(
         Effect(0, "off", False),
         Effect(1, "solid", False),
         Effect(4, "breathing", True),
-        Effect(9, "rainbow", True),
+        Effect(9, "colour cycle", True),
         Effect(14, "raindrops", True),
         Effect(16, "hue breathing", True),
         Effect(17, "hue wave", True),

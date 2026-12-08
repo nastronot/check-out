@@ -303,20 +303,20 @@ rewrites a key, `0A` resets EEPROM, `0B` jumps to the bootloader.
 ### Effect numbers
 
 VIA's effect number is QMK's RGB-matrix mode number, **counting only the effects
-compiled in**, so the firmware's build decides it. The table in
-`bumpbar_pads.AURORA.effects` is **provisional** (upstream compile order) until
-each is confirmed on the pad:
+compiled in**, so the firmware's build decides it. Each effect in
+`bumpbar_pads.AURORA.effects` was watched on the pad (bench 2026-12-08, solid blue
+first, full brightness). The numbers follow upstream compile order:
 
 | # | effect | confirmed |
 |---|---|---|
 | 0 | off | — |
 | 1 | solid colour | yes (factory value read back) |
-| 4 | breathing | pending bench |
-| 9 | rainbow (cycle all) | pending bench |
-| 14 | raindrops | pending bench |
-| 16 | hue breathing | pending bench |
-| 17 | hue wave | pending bench |
-| 22 | light on press (solid reactive simple) | pending bench |
+| 4 | breathing | yes: all keys fade to black and back |
+| 9 | colour cycle (QMK cycle all) | yes: all six keys change colour together |
+| 14 | raindrops | yes: random keys switch colour one at a time |
+| 16 | hue breathing | yes: all keys drift blue ↔ purple |
+| 17 | hue wave | yes: the same drift, moving left to right |
+| 22 | light on press (solid reactive simple) | yes: dark; a pressed key lights, then fades |
 
 ### Which node carries the keys
 
