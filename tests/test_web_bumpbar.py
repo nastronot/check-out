@@ -76,7 +76,9 @@ def test_reset(client):
 
 
 # --- per pad + lights (v1.12.0) ----------------------------------------------
-LIGHTS = {"effect": 1, "brightness": 255, "hue": 0, "sat": 0, "speed": 127}
+LIGHTS = {"on": True, "brightness": 200,
+          "keys": {f"k{i}": {"color": "#ffffff", "level": 255} for i in range(1, 7)}}
+V112 = {"effect": 1, "brightness": 255, "hue": 0, "sat": 0, "speed": 127}
 
 
 @pytest.fixture
@@ -91,7 +93,7 @@ def test_get_bumpbar_aurora_pad(aurora):
     assert pad["id"] == "aurora" and len(pad["buttons"]) == 6
     assert pad["shift"] is None and pad["layers"] == ["tap"] and pad["has_lights"]
     assert pad["cols"] == 3 and pad["knob"]
-    assert {"id": 0, "label": "off", "uses_speed": False} in pad["effects"]
+    assert pad["has_lights"] is True and "effects" not in pad
     assert data["lights"] is None and data["pad_error"] is None
     assert data["shift"] is None and data["layers"] == ["tap"]
     assert [b["id"] for b in data["buttons"]] == ["k1", "k2", "k3", "k4", "k5", "k6"]
@@ -141,9 +143,19 @@ def test_unknown_pad_get_200_with_pad_error(paths, monkeypatch):
 
 def test_stale_lights_reported_but_map_served(aurora, paths):
     m, _ = paths
-    m.write_text(json.dumps({"tap": {"k1": "none"}, "lights": {**LIGHTS, "effect": 23}}))
+    m.write_text(json.dumps({"tap": {"k1": "none"}, "lights": V112}))
     data = aurora.get("/api/bumpbar").json()
     assert data["map"]["tap"]["k1"] == "none" and data["lights"] is None
-    assert "unknown effect 23" in data["map_error"]
+    assert data["map_error"].startswith("lights ignored:")
     assert aurora.put("/api/bumpbar/lights", json=LIGHTS).status_code == 200
     assert aurora.get("/api/bumpbar").json()["map_error"] is None
+
+
+def test_put_old_lights_shape_is_400(aurora):
+    assert aurora.put("/api/bumpbar/lights", json=V112).status_code == 400
+
+
+def test_put_key_colour_is_stored(aurora):
+    want = {**LIGHTS, "keys": {**LIGHTS["keys"], "k4": {"color": "#FF0080", "level": 40}}}
+    assert aurora.put("/api/bumpbar/lights", json=want).status_code == 200
+    assert aurora.get("/api/bumpbar").json()["lights"]["keys"]["k4"] == {"color": "#ff0080", "level": 40}
