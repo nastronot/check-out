@@ -223,7 +223,7 @@ class FakeDevice:
                 pass
 
 
-def test_run_reads_keys_from_the_keyboard_node_only(tmp_path):
+def test_run_reads_keys_from_every_node_and_ignores_foreign_codes(tmp_path):
     kbd = FakeDevice("/dev/kbd", [[FakeEvent(NEXT, 1), FakeEvent(NEXT, 0)]])
     sysctl = FakeDevice("/dev/if01", [[FakeEvent(116, 1)]])  # KEY_POWER: ignored
     runner = FakeRunner()
@@ -420,6 +420,7 @@ class FakeVia:
         self.closed = False
 
     def get_master(self):
+        self.reads = getattr(self, "reads", 0) + 1
         return {"effect": self.effect, "brightness": self.stored * 255 // 200}
 
     def set_master(self, effect=None, brightness=None):
@@ -452,14 +453,23 @@ class FakeVia:
         self.closed = True
 
 
-def _sync(tmp_path, pad=AURORA, via=None, connect=None):
+class Clock:
+    def __init__(self):
+        self.t = 1000.0
+
+    def __call__(self):
+        return self.t
+
+
+def _sync(tmp_path, pad=AURORA, via=None, connect=None, clock=None):
     status = bb.StatusWriter(str(tmp_path / "s.json"))
     calls = []
 
     def _connect(path):
         calls.append(path)
-        return via
-    return bb.LightsSync(pad, status, connect=connect or _connect), status, calls
+        return via() if callable(via) and not isinstance(via, FakeVia) else via
+    sync = bb.LightsSync(pad, status, connect=connect or _connect, clock=clock or Clock())
+    return sync, status, calls
 
 
 def _st(tmp_path):
@@ -612,3 +622,108 @@ def test_watcher_keeps_keys_when_lights_stale(tmp_path):
     cur = w.current()
     assert cur["tap"]["k1"] == "none" and "lights" not in cur
     assert w.error.startswith("lights ignored:")
+
+
+
+# --- final minors (v1.13.1) ---------------------------------------------------
+def test_failed_write_retries_the_link_later(tmp_path):
+    """One failed write must not leave the lights dead until a replug."""
+    clock = Clock()
+    vias = [FakeVia(fail_set=True), FakeVia()]
+    sync, _, calls = _sync(tmp_path, via=lambda: vias.pop(0), clock=clock)
+    want = _lights(brightness=0)
+    sync.on_connect("/dev/kbd", want)
+    assert "no reply" in _st(tmp_path)["lights_error"] and len(calls) == 1
+    clock.t += bb.LINK_RETRY_S - 1
+    sync.apply(want)
+    assert len(calls) == 1                      # not yet
+    clock.t += 2
+    sync.apply(want)
+    assert len(calls) == 2
+    assert _st(tmp_path)["lights_error"] is None
+    assert _st(tmp_path)["lights"]["brightness"] == 0
+
+
+def test_unplug_stops_retrying(tmp_path):
+    clock = Clock()
+    sync, _, calls = _sync(tmp_path, via=FakeVia(fail_set=True), clock=clock)
+    sync.on_connect("/dev/kbd", _lights(brightness=0))
+    sync.on_disconnect()
+    clock.t += 3 * bb.LINK_RETRY_S
+    sync.apply(_lights(brightness=0))
+    assert len(calls) == 1
+
+
+def test_old_firmware_error_logged_once(tmp_path, capsys):
+    clock = Clock()
+    sync, _, calls = _sync(tmp_path, via=FakeVia(old_firmware=True), clock=clock)
+    sync.on_connect("/dev/kbd", _lights())
+    for _ in range(3):
+        clock.t += bb.LINK_RETRY_S + 1
+        sync.apply(_lights())
+    assert len(calls) == 4
+    assert capsys.readouterr().out.count("no per-key colour") == 1
+
+
+def test_saves_at_most_once_per_gap(tmp_path):
+    """A page (or any web page, CORS is open) sending changes in a loop must
+    not write the pad's EEPROM on every tick: values go out at once, saves at
+    most every SAVE_GAP_S, and the last value is always saved."""
+    clock = Clock()
+    via = FakeVia()
+    sync, _, _ = _sync(tmp_path, via=via, clock=clock)
+    sync.on_connect("/dev/kbd", None)
+    for i, b in enumerate((10, 20, 30, 40)):
+        clock.t += 1
+        sync.apply(_lights(brightness=b))
+    sets = [c for c in via.calls if c[0] == "master"]
+    assert [c[2] for c in sets] == [10, 20, 30, 40]
+    assert via.calls.count(("save_master",)) == 1
+    clock.t += bb.SAVE_GAP_S
+    sync.apply(_lights(brightness=40))
+    assert via.calls.count(("save_master",)) == 2
+    clock.t += bb.SAVE_GAP_S
+    sync.apply(_lights(brightness=40))
+    assert via.calls.count(("save_master",)) == 2     # nothing new to save
+
+
+def test_key_saves_are_spaced_too(tmp_path):
+    clock = Clock()
+    via = FakeVia()
+    sync, _, _ = _sync(tmp_path, via=via, clock=clock)
+    sync.on_connect("/dev/kbd", None)
+    sync.apply(_lights(k1={"color": "#ff0000", "level": 255}))
+    clock.t += 1
+    sync.apply(_lights(k1={"color": "#00ff00", "level": 255}))
+    assert via.calls.count(("save_keys",)) == 1
+    clock.t += bb.SAVE_GAP_S
+    sync.apply(_lights(k1={"color": "#00ff00", "level": 255}))
+    assert via.calls.count(("save_keys",)) == 2
+
+
+def test_status_is_read_back_from_the_pad(tmp_path):
+    """After a write the status shows what the pad reports, not what was sent."""
+    via = FakeVia()
+    sync, _, _ = _sync(tmp_path, via=via)
+    sync.on_connect("/dev/kbd", None)
+    via_set_key = via.set_key
+
+    def lossy(n, r, g, b, level):       # a pad that keeps a different level
+        via_set_key(n, r, g, b, min(level, 100))
+    via.set_key = lossy
+    want = _lights(k3={"color": "#123456", "level": 200})
+    sync.apply(want)
+    assert _st(tmp_path)["lights"]["keys"]["k3"] == {"color": "#123456", "level": 100}
+    sent = len(via.calls)
+    sync.apply(want)                    # the pad keeping 100 is not a reason to resend
+    assert len(via.calls) == sent
+
+
+def test_handle_uses_the_service_pad_not_config(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(config, "BUMPBAR_PAD", "m4220")
+    status = bb.StatusWriter(str(tmp_path / "s.json"))
+    svc = bb.Service(FakeRunner(), bb.MapWatcher(str(tmp_path / "m.json"), AURORA), status,
+                     opener=lambda: None, sleep=lambda s: None, pad=AURORA,
+                     lights=_sync(tmp_path, via=FakeVia())[0])
+    svc.handle(F13, 1)
+    assert "unmapped" not in capsys.readouterr().out

@@ -45,6 +45,7 @@ void keyboard_post_init_user(void) {
 // data = [command, channel, value id, key, r, g, b, level, ...]. Anything not
 // ours answers id_unhandled, like the default handler.
 void via_custom_value_command_kb(uint8_t *data, uint8_t length) {
+    (void)length; // always the 32-byte raw HID report: data[0..7] is in bounds
     uint8_t *command = &data[0];
     uint8_t  key     = data[3];
     if (data[1] != id_custom_channel || data[2] != CHECKOUT_KEY_LIGHT) {

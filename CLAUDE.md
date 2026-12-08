@@ -221,9 +221,11 @@ pad idles with the error in the status file (no crash loop).
   read from **every** grabbed node (QMK's NKRO keyboard is a second node).
 - **Aurora lights (v1.13.0, needs `firmware/aurora` on the pad):** the web writes
   `lights` = `{on, brightness, keys: {k1..k6: {color "#rrggbb", level}}}` into the
-  pad's map file; `LightsSync` sends only what changed over hidraw and saves master
-  and keys once each; failures (factory firmware included) go to `lights_error`,
-  never stopping the keys. "On" = the firmware's `per_key` mode (2). **`via.py`'s
+  pad's map file; `LightsSync` sends only what changed over hidraw at once, reads it
+  back for the status, and saves to the pad's EEPROM at most every `SAVE_GAP_S` (5 s;
+  any web page can PUT, CORS is open); failures (factory firmware included) go to
+  `lights_error`, never stopping the keys, and the link is retried every
+  `LINK_RETRY_S` (10 s) while the pad is plugged in. "On" = the firmware's `per_key` mode (2). **`via.py`'s
   allow-list (`_allowed`, test-pinned):** version; channel 3 brightness/effect;
   channel 0 value id 1 for keys 0–5. The rest of VIA rewrites the keymap, wipes
   EEPROM or enters the bootloader. **Firmware changes** go through

@@ -199,77 +199,123 @@ def _rgb(color: str) -> tuple[int, int, int]:
     return int(color[1:3], 16), int(color[3:5], 16), int(color[5:7], 16)
 
 
+# A light write that fails drops the pad link; it is opened again this long
+# after, while the pad stays plugged in (a replug also reopens it at once).
+LINK_RETRY_S = 10.0
+# Values go to the pad at once, but its EEPROM is written at most this often:
+# the map file can change in a loop (any web page can PUT, CORS is open).
+SAVE_GAP_S = 5.0
+
+
 class LightsSync:
     """Keeps a pad's lights equal to the ``lights`` in its map file.
 
     On connect it reads what the pad has (master effect + brightness, and each
     key's colour and level); from then on any difference from the file is sent
-    (only what changed) and saved on the pad, once for the master and once for
-    the keys, so the pad keeps the look with check-out stopped. "On" means the
-    pad runs the per-key effect (``Pad.lights_on_effect``); any other mode,
-    such as the solid colour left over from before a flash, counts as off. No
-    ``lights`` in the file = leave the pad alone. Any failure (including old
-    firmware without per-key colour) lands in ``lights_error`` and never stops
-    the keys; the next connect tries again."""
+    (only what changed), read back for the status, and saved on the pad, at most
+    once per ``SAVE_GAP_S`` for the master and for the keys, so the pad keeps the
+    look with check-out stopped. "On" means the pad runs the per-key effect
+    (``Pad.lights_on_effect``); any other mode, such as the solid colour left
+    over from before a flash, counts as off. No ``lights`` in the file = leave
+    the pad alone. Any failure (including old firmware without per-key colour)
+    lands in ``lights_error``, never stops the keys, and the link is retried
+    every ``LINK_RETRY_S`` while the pad is plugged in. A save still pending at
+    unplug is lost; the next connect sends the file's values again."""
 
-    def __init__(self, pad: Pad, status: StatusWriter, connect=None) -> None:
+    def __init__(self, pad: Pad, status: StatusWriter, connect=None,
+                 clock=time.monotonic) -> None:
         self.pad = pad
         self.status = status
         self.connect = connect or _connect_via
+        self.clock = clock
         self.via: Via | None = None
-        # What the pad holds, as last read or written (None = not connected).
+        self.kbd_path: str | None = None         # set while the pad is plugged in
+        self.retry_at: float | None = None
+        self.last_error: str | None = None
+        # What check-out last sent (or read at connect): the diff is against this,
+        # so a pad that keeps a different value is not rewritten every tick.
+        self.sent_effect: int | None = None
+        self.sent_stored: int | None = None
+        self.sent_keys: list[tuple[int, int, int, int]] | None = None
+        # What the pad reports (status).
         self.effect: int | None = None
         self.stored: int | None = None           # brightness as the pad stores it
         self.keys: list[tuple[int, int, int, int]] | None = None
-        self.brightness: int | None = None       # the file's value it stands for
+        self.brightness: int | None = None       # the 0-255 value shown for it
+        self.pending_master = self.pending_keys = False
+        self.saved_master_at = self.saved_keys_at = float("-inf")
 
     def on_connect(self, kbd_path: str, desired: dict | None) -> None:
         if not self.pad.has_lights:
             return
+        self.kbd_path = kbd_path
+        self._open(desired)
+
+    def _open(self, desired: dict | None) -> None:
         try:
-            self.via = self.connect(kbd_path)
-            master = self.via.get_master()
-            keys = [self.via.get_key(i) for i in range(len(self.pad.buttons))]
+            self.via = self.connect(self.kbd_path)
+            self._read_master()
+            self.keys = [self.via.get_key(i) for i in range(len(self.pad.buttons))]
         except OSError as exc:
             self._fail(exc)
             return
-        self.effect, self.keys = master["effect"], keys
-        self.stored = _from_read(master["brightness"])
+        self.sent_effect, self.sent_stored = self.effect, self.stored
+        self.sent_keys = list(self.keys)
         self.brightness = _label(self.stored)
+        self.retry_at = self.last_error = None
         self._report()
         self.apply(desired)
 
+    def _read_master(self) -> None:
+        master = self.via.get_master()
+        self.effect, self.stored = master["effect"], _from_read(master["brightness"])
+
     def apply(self, desired: dict | None) -> None:
-        if self.via is None or self.keys is None or not desired:
+        if self.via is None:
+            if self.kbd_path and self.retry_at is not None and self.clock() >= self.retry_at:
+                self._open(desired)
+            return
+        if not desired:
             return
         effect = self.pad.lights_on_effect if desired["on"] else 0
-        set_effect = effect if effect != self.effect else None
-        set_bright = desired["brightness"] if _stored(desired["brightness"]) != self.stored else None
+        stored = _stored(desired["brightness"])
+        set_effect = effect if effect != self.sent_effect else None
+        set_bright = desired["brightness"] if stored != self.sent_stored else None
         wanted = [(*_rgb(desired["keys"][b.id]["color"]), desired["keys"][b.id]["level"])
                   for b in self.pad.buttons]
-        changed = [i for i, k in enumerate(wanted) if k != self.keys[i]]
-        if set_effect is None and set_bright is None and not changed:
-            if self.brightness != desired["brightness"]:   # same on the pad, new label
-                self.brightness = desired["brightness"]
-                self._report()
-            return
+        changed = [i for i, k in enumerate(wanted) if k != self.sent_keys[i]]
         try:
             if set_effect is not None or set_bright is not None:
                 self.via.set_master(effect=set_effect, brightness=set_bright)
-                self.via.save_master()
+                self.sent_effect, self.sent_stored = effect, stored
+                self.pending_master = True
+                self._read_master()
             for i in changed:
                 self.via.set_key(i, *wanted[i])
-            if changed:
-                self.via.save_keys()
+                self.sent_keys[i] = wanted[i]
+                self.pending_keys = True
+                self.keys[i] = self.via.get_key(i)
+            self._save_due()
         except OSError as exc:
             self._fail(exc)
             return
-        self.effect, self.stored = effect, _stored(desired["brightness"])
-        self.brightness = desired["brightness"]
-        self.keys = wanted
-        _log(f"lights → on={desired['on']} brightness={desired['brightness']} "
-             f"keys={[self.pad.buttons[i].id for i in changed]}")
+        label = desired["brightness"] if self.stored == stored else _label(self.stored)
+        if set_effect is not None or set_bright is not None or changed:
+            _log(f"lights → on={desired['on']} brightness={desired['brightness']} "
+                 f"keys={[self.pad.buttons[i].id for i in changed]}")
+        elif label == self.brightness:
+            return
+        self.brightness = label
         self._report()
+
+    def _save_due(self) -> None:
+        now = self.clock()
+        if self.pending_master and now - self.saved_master_at >= SAVE_GAP_S:
+            self.via.save_master()
+            self.pending_master, self.saved_master_at = False, now
+        if self.pending_keys and now - self.saved_keys_at >= SAVE_GAP_S:
+            self.via.save_keys()
+            self.pending_keys, self.saved_keys_at = False, now
 
     def _report(self) -> None:
         lights = {
@@ -281,16 +327,26 @@ class LightsSync:
         self.status.update(lights=lights, lights_error=None)
 
     def _fail(self, exc: OSError) -> None:
-        _log(f"lights: {exc}")
-        self.on_disconnect()
-        self.status.update(lights_error=f"lights: {exc}")
+        message = f"lights: {exc}"
+        if message != self.last_error:          # a retry failing the same way stays quiet
+            _log(message)
+        self.last_error = message
+        self._drop()
+        self.retry_at = self.clock() + LINK_RETRY_S
+        self.status.update(lights_error=message)
 
-    def on_disconnect(self) -> None:
+    def _drop(self) -> None:
         if self.via is not None:
             self.via.transport.close()
         self.via = None
         self.effect = self.stored = self.keys = self.brightness = None
+        self.sent_effect = self.sent_stored = self.sent_keys = None
+        self.pending_master = self.pending_keys = False
         self.status.update(lights=None)
+
+    def on_disconnect(self) -> None:
+        self._drop()
+        self.kbd_path = self.retry_at = self.last_error = None
 
 
 def _input_name(sysfs: str, event: str) -> str:
@@ -369,7 +425,7 @@ class Service:
         self.lights = lights or LightsSync(self.pad, status)
 
     def handle(self, code: int, value: int) -> None:
-        if value == 1 and button_for(code) is None:
+        if value == 1 and button_for(code, self.pad) is None:
             _log(f"unmapped key code {code} (not a {self.pad.name} key)")
         hit = self.keypad.feed(code, value, self.watcher.current())
         self.status.update(layer=self.keypad.layer)
