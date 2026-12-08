@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import urllib.error
 import urllib.request
@@ -148,12 +149,21 @@ def real_run(argv: list[str], input: bytes | None = None, capture: bool = False)
     return proc.stdout or b""
 
 
+# A spawned program gets its own transient scope (cgroup). Without it, a
+# browser xdg-open starts, or hyprlock, lives in the bump bar SERVICE's cgroup,
+# and `systemctl --user restart checkout-bumpbar` kills it with the service
+# (seen 2026-12-08: Firefox, started by "open last headline", died at restarts).
+_SCOPE = ["systemd-run", "--user", "--scope", "--quiet", "--collect", "--"]
+
+
 def real_spawn(argv: list[str]) -> None:
     """Start a long-lived program (hyprlock, xdg-open) detached — never under a
-    timeout, which would kill a lock screen after 5 s. A program that exits
+    timeout, which would kill a lock screen after 5 s — and in its own scope,
+    so a restart of this service leaves it running. A program that exits
     non-zero within SPAWN_CHECK_S is reported, not assumed started."""
+    full = (_SCOPE if shutil.which("systemd-run") else []) + argv
     try:
-        proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+        proc = subprocess.Popen(full, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                 stderr=subprocess.DEVNULL, start_new_session=True,
                                 env=session_env())
     except FileNotFoundError:

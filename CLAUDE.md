@@ -247,7 +247,9 @@ dad and work and installs the udev rule (`run_onchange_after_47-checkout-udev-ru
   from it — **never add a free-form command**: any local process can reach :8000, and
   with the open CORS (`allow_origins=["*"]`) so can any web page in the browser.
   Desktop commands are argv lists, no shell, 5 s timeout; `hyprlock`/`xdg-open` are
-  SPAWNED detached (a timeout would kill the lock screen). Uncaptured commands get
+  SPAWNED detached (a timeout would kill the lock screen) and in their own scope via
+  `systemd-run --user --scope`: in the service's cgroup a `restart checkout-bumpbar` kills
+  them (it killed a Firefox that "open last headline" had started). Uncaptured commands get
   /dev/null stdout+stderr: `wl-copy` forks a child that would hold a pipe open.
 - **Context keys (defaults):** PRINT = `mode_cycle` (clock/message → animation,
   spectrum → layout, dynamic → colon feature); ROTATE PAGES = `mode_option` (message →

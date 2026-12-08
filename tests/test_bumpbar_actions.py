@@ -1,5 +1,9 @@
 """Bump bar action catalogue + runner (no real HTTP, no real processes)."""
 
+import os
+import pathlib
+import time
+
 import pytest
 
 from checkout import bumpbar_actions as ba
@@ -245,6 +249,56 @@ def test_real_spawn_reports_a_program_that_dies_at_once(monkeypatch):
 def test_real_spawn_leaves_a_long_lived_program_running(monkeypatch):
     monkeypatch.setattr(ba, "_show_environment", lambda: "")
     ba.real_spawn(["sleep", "1"])  # still running after the check: no error
+
+
+def test_real_spawn_runs_in_its_own_scope(monkeypatch):
+    """A program a key starts (xdg-open's browser, hyprlock) must not live in the
+    bump bar service's cgroup: restarting the service would kill it."""
+    seen = []
+
+    class P:
+        def __init__(self, argv, **kw):
+            seen.append(argv)
+
+        def wait(self, timeout):
+            raise ba.subprocess.TimeoutExpired(seen[-1], timeout)
+    monkeypatch.setattr(ba, "_show_environment", lambda: "")
+    monkeypatch.setattr(ba.shutil, "which", lambda name: "/usr/bin/systemd-run")
+    monkeypatch.setattr(ba.subprocess, "Popen", P)
+    ba.real_spawn(["xdg-open", "https://x"])
+    assert seen == [["systemd-run", "--user", "--scope", "--quiet", "--collect", "--",
+                     "xdg-open", "https://x"]]
+
+
+def test_real_spawn_without_systemd_run_starts_plain(monkeypatch):
+    seen = []
+
+    class P:
+        def __init__(self, argv, **kw):
+            seen.append(argv)
+
+        def wait(self, timeout):
+            raise ba.subprocess.TimeoutExpired(seen[-1], timeout)
+    monkeypatch.setattr(ba, "_show_environment", lambda: "")
+    monkeypatch.setattr(ba.shutil, "which", lambda name: None)
+    monkeypatch.setattr(ba.subprocess, "Popen", P)
+    ba.real_spawn(["hyprlock"])
+    assert seen == [["hyprlock"]]
+
+
+@pytest.mark.skipif(not __import__("shutil").which("systemd-run") or not os.environ.get("XDG_RUNTIME_DIR"),
+                    reason="needs a systemd user manager")
+def test_real_spawn_lands_outside_our_cgroup(tmp_path, monkeypatch):
+    monkeypatch.setattr(ba, "_show_environment", lambda: "")
+    out = tmp_path / "cg"
+    ba.real_spawn(["sh", "-c", f"cat /proc/self/cgroup > {out}; sleep 1"])
+    for _ in range(50):
+        if out.exists() and out.read_text():
+            break
+        time.sleep(0.05)
+    mine = pathlib.Path("/proc/self/cgroup").read_text()
+    theirs = out.read_text()
+    assert theirs != mine and ".scope" in theirs
 
 
 def test_real_run_turns_any_os_error_into_action_error(tmp_path, monkeypatch):

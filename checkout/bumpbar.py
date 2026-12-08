@@ -165,16 +165,17 @@ def _connect_via(kbd_path: str) -> Via:
     return Via(HidrawTransport(path))
 
 
-# The Aurora's firmware caps brightness at 200. QMK's via.c (AVR) stores a
-# written v as scale8(v, 200) = v * 200 >> 8 and answers a read with
-# stored * 255 // 200: 255 is stored as 199 and reads back as 253. check-out
+# The Aurora's firmware caps brightness at 200. QMK's via.c stores a written v
+# as scale8(v, 200), which with FASTLED_SCALE8_FIXED (QMK sets it whenever
+# lib8tion is in) is v * 201 >> 8, and answers a read with stored * 255 // 200:
+# 255 is stored as 200 and reads back 255 (bench, work 2026-12-08). check-out
 # compares on the stored scale.
 MAX_BRIGHTNESS = 200
 
 
 def _stored(brightness: int) -> int:
     """What the pad stores when ``brightness`` (0-255) is written."""
-    return (brightness * MAX_BRIGHTNESS) >> 8
+    return (brightness * (MAX_BRIGHTNESS + 1)) >> 8
 
 
 def _from_read(read: int) -> int:
@@ -186,9 +187,8 @@ def _from_read(read: int) -> int:
 
 
 def _label(stored: int) -> int:
-    """The 0-255 brightness that, written, stores ``stored`` (255 when none
-    does, e.g. the 200 left by an EEPROM reset)."""
-    return min(255, -(-stored * 256 // MAX_BRIGHTNESS))
+    """The smallest 0-255 brightness that, written, stores ``stored``."""
+    return min(255, -(-stored * 256 // (MAX_BRIGHTNESS + 1)))
 
 
 def _hex(r: int, g: int, b: int) -> str:

@@ -408,10 +408,10 @@ def _lights(on=True, brightness=255, **keys):
 
 class FakeVia:
     """The check-out firmware as LightsSync sees it. Brightness works as in
-    QMK's via.c on AVR: a set stores v * 200 >> 8; a get returns
-    stored * 255 // 200. Default ``stored`` 199 = 255 as written; 200 = an EEPROM reset."""
+    QMK's via.c with FASTLED_SCALE8_FIXED: a set stores v * 201 >> 8; a get returns
+    stored * 255 // 200. Default ``stored`` 200 = 255 written = the EEPROM default."""
 
-    def __init__(self, effect=2, stored=199, keys=None, fail_set=False, old_firmware=False):
+    def __init__(self, effect=2, stored=200, keys=None, fail_set=False, old_firmware=False):
         self.effect, self.stored = effect, stored
         self.keys = list(keys or [WHITE] * 6)
         self.calls = []
@@ -430,7 +430,7 @@ class FakeVia:
         if effect is not None:
             self.effect = effect
         if brightness is not None:
-            self.stored = (brightness * 200) >> 8
+            self.stored = (brightness * 201) >> 8     # FASTLED_SCALE8_FIXED
 
     def save_master(self):
         self.calls.append(("save_master",))
@@ -530,8 +530,9 @@ def test_brightness_change_saves_master_once(tmp_path):
 
 
 def test_scaled_brightness_read_back_is_not_a_change(tmp_path):
-    """255 is stored as 199 and reads back as 253: a reconnect must not rewrite it."""
-    via = FakeVia(stored=199)
+    """255 is stored as 200 and reads back as 255 (bench, work 2026-12-08): a
+    reconnect must not rewrite it."""
+    via = FakeVia(stored=200)
     sync, _, _ = _sync(tmp_path, via=via)
     sync.on_connect("/dev/kbd", _lights(brightness=255))
     sync.on_disconnect()
@@ -547,23 +548,26 @@ def test_mid_brightness_reported_as_what_reproduces_it(tmp_path):
     sync, _, _ = _sync(tmp_path, via=via)
     sync.on_connect("/dev/kbd", None)
     shown = _st(tmp_path)["lights"]["brightness"]
-    assert (shown * 200) >> 8 == 100 and abs(shown - 128) <= 1
+    assert (shown * 201) >> 8 == 100 and abs(shown - 128) <= 1
     sync.apply(_lights(brightness=shown))
     assert via.calls == []
 
 
-def test_eeconfig_default_brightness_written_once(tmp_path):
-    """After bootmagic the pad holds 200, which no VIA write reproduces: one
-    write, then quiet."""
-    via = FakeVia(stored=200)
-    sync, _, _ = _sync(tmp_path, via=via)
-    sync.on_connect("/dev/kbd", _lights(brightness=255))
-    sync.apply(_lights(brightness=255))
-    assert via.calls == [("master", None, 255), ("save_master",)]
+def test_reconnect_at_mid_brightness_writes_nothing(tmp_path):
+    """The bench bug: every connect re-sent the master. At any brightness the
+    file's value, stored by the pad, must read back as no change."""
+    for b in (0, 1, 76, 128, 254, 255):
+        via = FakeVia()
+        sync, _, _ = _sync(tmp_path, via=via)
+        sync.on_connect("/dev/kbd", _lights(brightness=b))
+        sync.on_disconnect()
+        via.calls.clear()
+        sync.on_connect("/dev/kbd", _lights(brightness=b))
+        assert via.calls == [], b
 
 
 def test_equal_lights_send_nothing(tmp_path):
-    via = FakeVia(stored=199)      # 255 as the pad stores it
+    via = FakeVia()
     sync, _, _ = _sync(tmp_path, via=via)
     sync.on_connect("/dev/kbd", _lights())
     assert via.calls == []
